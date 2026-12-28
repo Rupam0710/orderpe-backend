@@ -1,0 +1,88 @@
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session as DB
+
+from app.db import get_db
+from app.models import Tenant, User
+from app.security import owned, owner_user
+from app.tenancy import ValidationError, check_vpa, create_user
+
+router = APIRouter(prefix="/api/tenant", tags=["tenant"])
+
+TEMPLATE_EVENTS = {"order_paid", "order_shipped", "order_delivered", "order_cancelled", "payment_reminder"}
+
+
+class TemplateRef(BaseModel):
+    name: str
+    language: str = "en"
+
+
+class SettingsIn(BaseModel):
+    name: str | None = None
+    vpa: str | None = None
+    payee_name: str | None = None
+    cod_allowed: bool | None = None
+    reminder_delay_hours: int | None = Field(None, ge=1, le=72)
+    bot_daily_cap: int | None = Field(None, ge=1, le=200)
+    template_map: dict[str, TemplateRef] | None = None
+
+
+def settings_out(t: Tenant) -> dict:
+    return {k: getattr(t, k) for k in ("id", "name", "vpa", "payee_name", "cod_allowed", "reminder_delay_hours", "bot_daily_cap", "template_map")}
+
+
+@router.get("/settings")
+def get_settings(user: User = Depends(owner_user), db: DB = Depends(get_db)) -> dict:
+    return settings_out(db.get(Tenant, user.tenant_id))
+
+
+@router.patch("/settings")
+def update_settings(body: SettingsIn, user: User = Depends(owner_user), db: DB = Depends(get_db)) -> dict:
+    tenant = db.get(Tenant, user.tenant_id)
+    data = body.model_dump(exclude_none=True)
+    try:
+        if "vpa" in data:
+            data["vpa"] = check_vpa(data["vpa"])
+    except ValidationError as e:
+        raise HTTPException(422, {"field": e.field, "message": str(e)})
+    if "template_map" in data and (bad := set(data["template_map"]) - TEMPLATE_EVENTS):
+        raise HTTPException(422, {"field": "template_map", "message": f"unknown events {sorted(bad)}; allowed {sorted(TEMPLATE_EVENTS)}"})
+    for k, v in data.items():
+        setattr(tenant, k, v)
+    db.commit()
+    return settings_out(tenant)
+
+
+class StaffIn(BaseModel):
+    email: str
+    password: str
+
+
+@router.get("/staff")
+def list_staff(user: User = Depends(owner_user), db: DB = Depends(get_db)) -> list[dict]:
+    rows = db.scalars(select(User).where(User.tenant_id == user.tenant_id).order_by(User.id))
+    return [{"id": u.id, "email": u.email, "role": u.role} for u in rows]
+
+
+@router.post("/staff", status_code=201)
+def add_staff(body: StaffIn, user: User = Depends(owner_user), db: DB = Depends(get_db)) -> dict:
+    try:
+        staff = create_user(db, user.tenant_id, body.email, body.password, "staff")
+        db.commit()
+    except ValidationError as e:
+        raise HTTPException(422, {"field": e.field, "message": str(e)})
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Email already in use")
+    return {"id": staff.id, "email": staff.email, "role": staff.role}
+
+
+@router.delete("/staff/{user_id}", status_code=204)
+def remove_staff(user_id: int, user: User = Depends(owner_user), db: DB = Depends(get_db)) -> None:
+    staff = owned(db, User, user_id, user.tenant_id)
+    if staff.role == "owner":
+        raise HTTPException(400, "The owner cannot be removed")
+    db.delete(staff)
+    db.commit()

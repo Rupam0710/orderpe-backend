@@ -1,0 +1,19 @@
+schema: spec-driven
+
+context: |
+  Product: multi-tenant WhatsApp business SaaS for small Indian sellers (first wedge: Instagram/Reels product sellers).
+  Modules over time: orders & catalog (first), shared inbox, broadcasts & CRM, bookings & reminders.
+  Stack: Python 3.12 + FastAPI + Postgres (SQLAlchemy + Alembic). Backend is API-first; the seller frontend is chosen in a later change. Docker Compose for local and first deploy.
+  Prefer self-hosted open-source components over building: Evolution API (WhatsApp gateway), n8n (workflows), Chatwoot (inbox, later).
+  WhatsApp provider is switchable per tenant: official Cloud API or unofficial Baileys, both through Evolution API. Unofficial carries ban risk and is opt-in per tenant.
+  All workflows, schedules, reminders and third-party connectors run in n8n; n8n triggers the bot, whose step logic lives in the app (testable). The Python app is the system of record and the trust boundary:
+  it verifies webhooks, resolves tenants, enforces opt-in / 24h-window / template rules, and holds every tenant secret. n8n calls the app with one service key and never stores tenant credentials (n8n Sustainable Use License).
+  Money: never route or hold buyer money. Buyers pay the seller's own UPI ID; the platform bills sellers monthly.
+  Bot must stay business-specific (order/booking focused), not a general chatbot (Meta policy).
+  WhatsApp message rates change often: keep them in config, never hard-coded.
+
+rules:
+  proposal:
+    - State what is out of scope and which later change picks it up
+  tasks:
+    - Every task that adds logic ends with a test or check for it

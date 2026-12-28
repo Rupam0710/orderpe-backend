@@ -1,0 +1,82 @@
+# Local and first-deploy stack. Versions are pinned on purpose; see README "Pinned versions".
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: app
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./deploy/postgres-init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    ports: ["127.0.0.1:5433:5432"]   # host access for tests and migrations
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app"]
+      interval: 5s
+      retries: 10
+
+  evolution:
+    image: evoapicloud/evolution-api:v2.3.8
+    depends_on: {postgres: {condition: service_healthy}}
+    environment:
+      SERVER_URL: ${EVOLUTION_PUBLIC_URL}
+      AUTHENTICATION_API_KEY: ${EVOLUTION_API_KEY}
+      AUTHENTICATION_EXPOSE_IN_FETCH_INSTANCES: "false"
+      DATABASE_PROVIDER: postgresql
+      DATABASE_CONNECTION_URI: postgresql://app:${POSTGRES_PASSWORD}@postgres:5432/evolution?schema=evolution_api
+      DATABASE_SAVE_DATA_HISTORIC: "false"
+      CACHE_REDIS_ENABLED: "false"
+      CACHE_LOCAL_ENABLED: "true"
+      TELEMETRY_ENABLED: "false"
+      LOG_LEVEL: ERROR,WARN,INFO
+      DEL_INSTANCE: "false"
+      CONFIG_SESSION_PHONE_CLIENT: Orders
+      WA_BUSINESS_TOKEN_WEBHOOK: ${META_VERIFY_TOKEN}
+    volumes: [evolution_instances:/evolution/instances]
+    ports: ["127.0.0.1:8180:8080"]
+
+  n8n:
+    image: n8nio/n8n:3.7.5
+    depends_on: {postgres: {condition: service_healthy}}
+    environment:
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: postgres
+      DB_POSTGRESDB_DATABASE: n8n
+      DB_POSTGRESDB_USER: app
+      DB_POSTGRESDB_PASSWORD: ${POSTGRES_PASSWORD}
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY}
+      GENERIC_TIMEZONE: Asia/Kolkata
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      # Workflows read these with $env; they are our own keys, never a tenant's.
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+      NODE_FUNCTION_ALLOW_BUILTIN: crypto   # event signature check
+      NOTIFY_FROM_EMAIL: ${NOTIFY_FROM_EMAIL:-orders@localhost}
+      APP_URL: http://app:8000
+      SERVICE_API_KEY: ${SERVICE_API_KEY}
+      EVENTS_HMAC_SECRET: ${EVENTS_HMAC_SECRET}
+    volumes: [n8n_data:/home/node/.n8n, ./n8n:/n8n-import:ro]
+    ports: ["127.0.0.1:5690:5678"]
+
+  app:
+    build: .
+    depends_on: {postgres: {condition: service_healthy}}
+    environment:
+      DATABASE_URL: postgresql+psycopg://app:${POSTGRES_PASSWORD}@postgres:5432/app
+      APP_PUBLIC_URL: ${APP_PUBLIC_URL}
+      SECRET_KEY: ${SECRET_KEY}
+      SERVICE_API_KEY: ${SERVICE_API_KEY}
+      EVENTS_HMAC_SECRET: ${EVENTS_HMAC_SECRET}
+      N8N_EVENTS_URL: ${N8N_EVENTS_URL}
+      EVOLUTION_URL: http://evolution:8080
+      EVOLUTION_API_KEY: ${EVOLUTION_API_KEY}
+      APP_INTERNAL_URL: http://app:8000   # where Evolution posts webhooks
+    ports: ["127.0.0.1:8100:8000"]
+
+  mailpit:   # dev only: catches handoff emails at http://localhost:8025. Point n8n's SMTP credential at a real server in production.
+    image: axllent/mailpit:v1.27
+    ports: ["127.0.0.1:8025:8025"]
+
+volumes:
+  pgdata:
+  evolution_instances:
+  n8n_data:

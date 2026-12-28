@@ -1,0 +1,154 @@
+{
+  "name": "App events (bot trigger, handoff notify)",
+  "nodes": [
+    {
+      "id": "a1",
+      "name": "App events",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "6f1f3b0e-6d3a-4a8e-9c2b-5a0e3c1d2f40",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "events",
+        "responseMode": "onReceived",
+        "options": {
+          "rawBody": true
+        }
+      }
+    },
+    {
+      "id": "a2",
+      "name": "Verify signature",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Verify the app's HMAC over the raw body, then route. Bad signatures stop here.\nconst crypto = require('crypto');\nconst out = [];\nfor (let i = 0; i < $input.all().length; i++) {\n  const item = $input.all()[i];\n  const raw = await this.helpers.getBinaryDataBuffer(i, 'data');\n  const expected = 'sha256=' + crypto.createHmac('sha256', $env.EVENTS_HMAC_SECRET).update(raw).digest('hex');\n  const got = (item.json.headers || {})['x-signature'] || '';\n  if (got.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(got), Buffer.from(expected))) {\n    throw new Error('Bad event signature');\n  }\n  const ev = JSON.parse(raw.toString('utf8'));\n  let route = 'other';\n  if (ev.type === 'message.received' && !ev.data.bot_paused) route = 'bot';\n  if (ev.type === 'handoff.requested') route = 'handoff';\n  out.push({ json: { ...ev, route } });\n}\nreturn out;"
+      }
+    },
+    {
+      "id": "a3",
+      "name": "Route",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 3,
+        "output": "={{ ({bot: 0, handoff: 1})[$json.route] ?? 2 }}"
+      }
+    },
+    {
+      "id": "a4",
+      "name": "Run bot step",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        680,
+        -120
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.APP_URL }}/svc/tenants/{{ $json.tenant_id }}/bot/step",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.SERVICE_API_KEY }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ message_id: $json.data.message_id }) }}",
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "a5",
+      "name": "Email seller",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        680,
+        60
+      ],
+      "parameters": {
+        "fromEmail": "={{ $env.NOTIFY_FROM_EMAIL }}",
+        "toEmail": "={{ $json.data.notify_email }}",
+        "subject": "={{ 'A buyer needs you on WhatsApp (' + $json.data.tenant_name + ')' }}",
+        "emailFormat": "text",
+        "text": "={{ ($json.data.name || 'A buyer') + ' (' + $json.data.phone + ') needs a reply. Reason: ' + $json.data.reason + '.\\nThe bot is paused for this chat for 24 hours. Reply from your WhatsApp or the conversation API.' }}",
+        "options": {}
+      },
+      "credentials": {
+        "smtp": {
+          "id": "smtpDevMailpit01",
+          "name": "SMTP"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "App events": {
+      "main": [
+        [
+          {
+            "node": "Verify signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify signature": {
+      "main": [
+        [
+          {
+            "node": "Route",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route": {
+      "main": [
+        [
+          {
+            "node": "Run bot step",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Email seller",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "id": "appEventsRouter1"
+}
