@@ -40,11 +40,98 @@ The seller then logs in at `/docs`: call `POST /api/auth/login`, click **Authori
 
 ## How a message flows
 
-Buyer → Evolution → `POST /webhooks/evolution/{channel}/{secret}` → stored once, `message.received` event in the outbox → signed POST to n8n `/webhook/events` → n8n checks the signature → `POST /svc/tenants/{t}/bot/step` → the app runs `app/bot.py`, creates the order if confirmed, and replies through Evolution. Reminders: n8n cron → `GET /svc/payment-reminders/due` → `POST …/orders/{id}/remind` (at most once per order).
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Buyer
+    participant Evo as Evolution API (WhatsApp)
+    participant App as OrderPe app
+    participant DB as Postgres
+    participant N8N as n8n
+
+    Buyer->>Evo: WhatsApp message
+    Evo->>App: POST /webhooks/evolution/{channel}/{secret}
+    App->>DB: store message once, add message.received to the events outbox
+    App->>N8N: signed POST /webhook/events (background delivery loop)
+    N8N->>N8N: check the signature
+    N8N->>App: POST /svc/tenants/{t}/bot/step
+    App->>App: app/bot.py decides the reply, creates the order if confirmed
+    App->>Evo: send reply
+    Evo->>Buyer: WhatsApp reply
+```
+
+Payment reminders run on a timer:
+
+```mermaid
+sequenceDiagram
+    participant N8N as n8n (cron, every 15 min)
+    participant App as OrderPe app
+    N8N->>App: GET /svc/payment-reminders/due
+    App-->>N8N: orders still awaiting payment
+    loop each due order
+        N8N->>App: POST /svc/tenants/{t}/orders/{id}/remind
+        Note over App: at most once per order
+    end
+```
+
+### What the bot asks
+
+`app/bot.py` handles one message at a time. The buyer sends a product code, then the bot walks through these questions:
+
+```mermaid
+flowchart LR
+    code([Buyer sends product code]) --> opt{Product has options?}
+    opt -- yes --> option[Pick size or option]
+    opt -- no --> qty
+    option --> qty[Quantity 1-20]
+    qty --> name[Name]
+    name --> address[Address or location pin]
+    address --> cod{COD allowed?}
+    cod -- yes --> payment[UPI or COD]
+    cod -- no --> confirm
+    payment --> confirm{Reply 1 to confirm}
+    confirm -- 1 --> order([Order created])
+    confirm -- 2 --> cancel([Cancelled])
+
+    help[/HELP, daily cap hit, or 3 unclear replies in a row/] --> handoff([Handoff: bot pauses and the owner is emailed])
+```
+
+### Order statuses
+
+Who may make each move is enforced in `app/orders.py`. The buyer gets a WhatsApp message on paid, shipped, delivered and cancelled.
+
+```mermaid
+stateDiagram-v2
+    [*] --> awaiting_payment: UPI order
+    [*] --> confirmed: COD order
+    awaiting_payment --> payment_claimed: buyer replies PAID
+    awaiting_payment --> paid: staff
+    awaiting_payment --> cancelled: staff
+    payment_claimed --> paid: staff
+    payment_claimed --> awaiting_payment: staff (money not received)
+    payment_claimed --> cancelled: staff
+    paid --> shipped: staff
+    confirmed --> shipped: staff
+    paid --> cancelled: staff
+    confirmed --> cancelled: staff
+    shipped --> delivered: staff
+    delivered --> [*]
+    cancelled --> [*]
+```
 
 ### Event delivery and failed events
 
 The app sends events to n8n one at a time, in order. When n8n doesn't accept an event, the app retries it with a growing delay and holds back the events after it. After 10 failed attempts (about 85 minutes), it marks the event `failed` and the events behind it go out. The app logs each event it gives up on at error level.
+
+```mermaid
+stateDiagram-v2
+    [*] --> pending: event written with the change
+    pending --> delivered: n8n answers 2xx
+    pending --> pending: any other answer, retry later (5s, 10s, 20s... up to 1h)
+    pending --> failed: 10 failed attempts (about 85 min)
+    failed --> pending: you reset it by hand
+    delivered --> [*]
+```
 
 Check the queue, for example before a demo. Nothing should be `pending` for long:
 
