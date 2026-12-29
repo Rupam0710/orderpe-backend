@@ -166,6 +166,38 @@ docker compose exec -T postgres psql -U app app -c "update events set status='pe
 
 Re-sent buyer messages (`message.received`) get bot replies hours late. Re-send only recent ones, or reply to those buyers yourself.
 
+## Seller access
+
+Owners and staff log in with email and password and work through `/api/*` (in `/docs` until the seller UI exists). Every call is scoped to their own shop; settings, staff and WhatsApp connect are owner only. Full contract: `docs/frontend-handoff.md` §1–2.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Seller as Seller (owner or staff)
+    participant App as OrderPe app
+    participant DB as Postgres
+    participant Evo as Evolution API (WhatsApp)
+    actor Buyer
+
+    Seller->>App: POST /api/auth/login (email, password)
+    App-->>Seller: seller token (14 days, renewed on use)
+    Seller->>App: GET /api/orders?status=payment_claimed
+    App->>DB: orders of this shop only
+    App-->>Seller: orders + X-Total-Count
+    Seller->>App: POST /api/orders/{id}/status (paid)
+    App->>DB: check the move is allowed, save it, add to order_status_history and the events outbox
+    App->>Evo: payment-received notice (24 h window or template rules)
+    Evo->>Buyer: WhatsApp message
+    App-->>Seller: status + buyer_notified (false with a reason if it couldn't be sent)
+    Seller->>App: POST /api/contacts/{id}/takeover
+    Note over App: bot paused for 24 h for this buyer
+    Seller->>App: POST /api/contacts/{id}/messages (reply)
+    App->>Evo: send the reply
+    Evo->>Buyer: WhatsApp message
+    Seller->>App: POST /api/contacts/{id}/resume
+    Note over App: bot answers this buyer again
+```
+
 ## Buyer access
 
 Buyers have no account. They sign in with their phone number and a 6-digit code, then see, read-only, every order placed from that number at every seller, with a status timeline. They pay through the existing pay link. Shapes and errors: `docs/frontend-handoff.md` §2.9 and §6 G4–G5.
@@ -176,6 +208,30 @@ Buyers have no account. They sign in with their phone number and a 6-digit code,
 | `POST /api/buyer/otp/verify` `{"phone": …, "code": "000000"}` | Returns a buyer token (30 days, renewed on use) |
 | `GET /api/buyer/orders`, `GET /api/buyer/orders/{id}` | The buyer's orders across sellers; the detail adds `timeline` |
 | `POST /api/buyer/logout` | Ends the session |
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Buyer as Buyer (browser)
+    participant App as OrderPe app
+    participant DB as Postgres
+
+    Buyer->>App: POST /api/buyer/otp/request (phone)
+    App->>DB: check per-phone limits, store the code hashed
+    Note over App: demo: the code is BUYER_DEMO_OTP and nothing is sent<br/>no demo code and no sender: 503 otp_unavailable
+    App-->>Buyer: 202 (same answer for any phone)
+    Buyer->>App: POST /api/buyer/otp/verify (phone, code)
+    App->>DB: newest code only, 5 tries, single use, then create a buyer session
+    App-->>Buyer: buyer token
+    Buyer->>App: GET /api/buyer/orders (Bearer buyer token)
+    App->>DB: orders whose contact phone = session phone, at every seller
+    App-->>Buyer: orders, newest first, with pay_token while the pay link is live
+    Buyer->>App: GET /api/buyer/orders/{id}
+    App->>DB: order_status_history for that order
+    App-->>Buyer: order + timeline
+    Buyer->>App: POST /api/pay/{pay_token}/claim ("I've paid")
+    Note over App,DB: same move as replying PAID in WhatsApp: adds payment_claimed to the timeline
+```
 
 - **No real code sender yet.** Only the demo code works: set `BUYER_DEMO_OTP=000000` in `.env`, then `docker compose up -d app`. It works for any phone and sends nothing. Without it, sign-in answers 503 `otp_unavailable`. `APP_ENV=production` refuses to start with it set, and it must never be on any stack with real buyers: anyone could read their orders and addresses.
 - **Limits, per phone:** one code per 30 s, 5 per hour; 5 wrong tries kill a code; each code works once and lasts 5 minutes. The demo code obeys them too. To clear them in dev: `docker compose exec -T postgres psql -U app app -c "delete from buyer_otps"`.
