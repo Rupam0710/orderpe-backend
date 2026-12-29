@@ -17,6 +17,17 @@ The system SHALL let staff create, edit, hide and delete products with: code (le
 - **WHEN** a product is hidden
 - **THEN** it is not offered by the bot and service API product lists exclude it unless asked for hidden ones
 
+### Requirement: Sold-out flag
+The system SHALL let staff mark a product sold out. A sold-out product stays listed (shown as SOLD OUT) but the bot refuses to start or place an order for it. The code "MORE" SHALL be rejected because the bot uses it as a keyword.
+
+#### Scenario: Buyer asks for a sold-out product
+- **WHEN** a buyer sends the code of a sold-out product
+- **THEN** the bot says it is sold out and starts no order
+
+#### Scenario: Sold out mid-conversation
+- **WHEN** a product is marked sold out after the buyer reached the confirm step and confirms
+- **THEN** no order is created and the bot says the product just sold out
+
 ### Requirement: Order link per product
 The system SHALL return with each product a `wa.me` link to the tenant's number with prefilled text that contains the product code, for the seller to paste into Instagram.
 

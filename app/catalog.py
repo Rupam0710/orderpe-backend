@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session as DB
 from app.models import Channel, Product
 
 CODE_RE = re.compile(r"^[A-Za-z0-9]{1,20}$")
+RESERVED_CODES = {"more"}  # bot keyword: a product with this code could never be ordered
 
 
 def to_paise(rupees: Decimal) -> int:
@@ -26,7 +27,7 @@ def order_link(phone: str | None, code: str) -> str | None:
 
 def product_out(p: Product, phone: str | None) -> dict:
     return {"id": p.id, "code": p.code, "name": p.name, "price": rupees(p.price_paise), "price_paise": p.price_paise,
-            "description": p.description, "image_url": p.image_url, "options": p.options, "hidden": p.hidden,
+            "description": p.description, "image_url": p.image_url, "options": p.options, "hidden": p.hidden, "sold_out": p.sold_out,
             "order_link": order_link(phone, p.code)}
 
 

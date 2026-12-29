@@ -107,6 +107,7 @@ class Product(Base):
     image_url: Mapped[str | None] = mapped_column(Text)
     options: Mapped[list] = mapped_column(Json, default=list)
     hidden: Mapped[bool] = mapped_column(Boolean, default=False)
+    sold_out: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = _ts(server_default=func.now())
 
 

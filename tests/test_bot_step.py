@@ -85,6 +85,16 @@ def test_hidden_product_is_not_ordered(chat, db):
     assert "no longer available" in r["replies"][-1] and db.scalar(select(Order)) is None
 
 
+def test_product_sold_out_mid_chat_replies_instead_of_ordering(chat, db):
+    _, _, say = chat
+    for t in ("K12", "1", "1", "Priya", "12 MG Road, Pune 411001"):
+        say(t)
+    db.scalar(select(Product)).sold_out = True
+    db.commit()
+    r = say("1")
+    assert "just sold out" in r["replies"][-1] and db.scalar(select(Order)) is None
+
+
 def test_step_rejects_outbound_and_other_tenant(chat, client, db, make_tenant):
     tenant, _, say = chat
     mid = say("K12")["message_id"]

@@ -3,7 +3,7 @@
 step(state, msg, ctx) -> (new_state, replies, actions)
   state: {} for a fresh conversation, else what the last step returned
   msg:   {"type": "text"|"image"|"location"|..., "text": str|None, "location": dict|None}
-  ctx:   {"products": [{"code","name","price_paise","options","description","image_url"}],
+  ctx:   {"products": [{"code","name","price_paise","options","description","image_url","sold_out"}],
           "cod_allowed": bool, "turns_today": int, "daily_cap": int, "awaiting_order": int|None}
   actions: {"type": "create_order", ...} | {"type": "claim_payment", "number": n} | {"type": "handoff", "reason": str}
 """
@@ -33,11 +33,14 @@ def find_code(text: str, products: list[dict]) -> dict | None:
     return next((p for p in products if p["code"].lower() in words), None)
 
 
-def menu(products: list[dict]) -> str:
+def menu(products: list[dict], page: int = 0) -> str:
     if not products:
         return "Hi! Our catalogue is being updated. Reply HELP to talk to the seller."
-    rows = "\n".join(f"{p['code']} · {p['name']} · {rs(p['price_paise'])}" for p in products[:MENU_SIZE])
-    return f"Hi! Send a product code to order:\n{rows}\n\nReply HELP to talk to the seller."
+    start_at = page * MENU_SIZE
+    rows = "\n".join(f"{p['code']} · {p['name']} · {'SOLD OUT' if p.get('sold_out') else rs(p['price_paise'])}"
+                     for p in products[start_at:start_at + MENU_SIZE])
+    more = "Reply MORE for more products.\n" if len(products) > start_at + MENU_SIZE else ""
+    return f"Hi! Send a product code to order:\n{rows}\n\n{more}Reply HELP to talk to the seller."
 
 
 def numbered(options: list[str]) -> str:
@@ -106,13 +109,21 @@ def step(state: dict, msg: dict, ctx: dict) -> tuple[dict, list[str], list[dict]
         return {}, [f"Thanks! We'll check the payment for order #{n} and confirm shortly."], [{"type": "claim_payment", "number": n}]
 
     stage = state.get("stage")
+    if stage is None and text == "more" and products:
+        # page = the one last shown; a fresh chat starts at 0, and past the last page we wrap round
+        page = state["page"] + 1 if "page" in state else 0
+        if page * MENU_SIZE >= len(products):
+            page = 0
+        return {"strikes": state.get("strikes", 0), "page": page}, [menu(products, page)], []
     if stage is None:
         product = find_code(text, products)
         if product is None:
             strikes = state.get("strikes", 0) + 1
             if strikes >= MAX_STRIKES:
                 return handoff("not_understood")
-            return {"strikes": strikes}, [menu(products)], []
+            return {"strikes": strikes, "page": 0}, [menu(products)], []
+        if product.get("sold_out"):
+            return state, [f"Sorry, {product['name']} is sold out. Send another code, or reply MORE to see the menu."], []
         new = start(product)
         return new, [quote(product), question(new, ctx)], []
 
