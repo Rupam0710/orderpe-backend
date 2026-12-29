@@ -147,7 +147,7 @@ def run_one(db: DB, tenant: Tenant, contact: Contact, msg: Message) -> list[str]
     turns = db.scalar(select(func.count()).select_from(Message).where(
         Message.contact_id == contact.id, Message.direction == "in", Message.bot_result.is_not(None),
         Message.created_at > now() - timedelta(hours=24)))
-    products = [{"code": p.code, "name": p.name, "price_paise": p.price_paise, "options": p.options, "description": p.description, "image_url": p.image_url}
+    products = [{"code": p.code, "name": p.name, "price_paise": p.price_paise, "options": p.options, "description": p.description, "image_url": p.image_url, "sold_out": p.sold_out}
                 for p in db.scalars(select(Product).where(Product.tenant_id == tenant.id, Product.hidden.is_(False)).order_by(Product.id))]
     ctx = {"products": products, "cod_allowed": tenant.cod_allowed, "turns_today": turns, "daily_cap": tenant.bot_daily_cap, "awaiting_order": awaiting}
 
@@ -158,6 +158,9 @@ def run_one(db: DB, tenant: Tenant, contact: Contact, msg: Message) -> list[str]
             product = find_by_code(db, tenant.id, a["code"])
             if product is None or product.hidden:
                 replies.append("Sorry, that product is no longer available. Send another code or reply HELP.")
+                continue
+            if product.sold_out:  # sold out while the buyer was answering questions
+                replies.append(f"Sorry, {product.name} just sold out. Send another code or reply HELP.")
                 continue
             try:  # e.g. the seller turned COD off mid-chat; raised before anything is written
                 order = create_order(db, tenant, contact, [Line(product, a["option"], a["quantity"])], buyer_name=a["buyer_name"],

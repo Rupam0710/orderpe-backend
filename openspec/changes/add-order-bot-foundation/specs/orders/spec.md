@@ -17,6 +17,10 @@ When an active-bot contact sends a message containing a visible product code, th
 - **WHEN** a buyer sends text with no product code and no order in progress
 - **THEN** the bot replies with up to 10 visible products (code, name, price) and says "reply HELP to talk to the seller"
 
+#### Scenario: More than 10 products
+- **WHEN** the tenant has more than 10 visible products and the buyer replies "MORE"
+- **THEN** the bot shows the next 10, and after the last page it starts again from the first
+
 ### Requirement: Bot collects order details
 The bot SHALL collect, in order: variant (if the product has options), quantity (1 to 20), buyer name, and delivery address (text or location pin). Then it SHALL show a summary with the total and ask the buyer to confirm or cancel. If the tenant allows cash on delivery, it SHALL ask for UPI or COD.
 

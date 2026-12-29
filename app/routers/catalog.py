@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session as DB
 
-from app.catalog import CODE_RE, product_out, tenant_phone, to_paise, visible_products
+from app.catalog import CODE_RE, RESERVED_CODES, product_out, tenant_phone, to_paise, visible_products
 from app.db import get_db
 from app.models import Product, User
 from app.security import current_user, owned
@@ -21,6 +21,7 @@ class ProductIn(BaseModel):
     image_url: str | None = None
     options: list[str] = Field(default_factory=list, max_length=20, description="Variant choices, e.g. sizes")
     hidden: bool = False
+    sold_out: bool = False
 
     @field_validator("code")
     @classmethod
@@ -28,6 +29,8 @@ class ProductIn(BaseModel):
         v = v.strip()
         if not CODE_RE.match(v):
             raise ValueError("letters and digits only, 1-20 characters")
+        if v.lower() in RESERVED_CODES:
+            raise ValueError(f"{v} is reserved for the bot, pick another code")
         return v
 
     @field_validator("options")
@@ -77,6 +80,18 @@ def get_product(product_id: int, user: User = Depends(current_user), db: DB = De
 def update_product(product_id: int, body: ProductIn, user: User = Depends(current_user), db: DB = Depends(get_db)) -> dict:
     product = owned(db, Product, product_id, user.tenant_id)
     save(db, product, body)
+    return product_out(product, tenant_phone(db, user.tenant_id))
+
+
+class SoldOutIn(BaseModel):
+    sold_out: bool
+
+
+@router.patch("/{product_id}/sold-out")
+def set_sold_out(product_id: int, body: SoldOutIn, user: User = Depends(current_user), db: DB = Depends(get_db)) -> dict:
+    product = owned(db, Product, product_id, user.tenant_id)
+    product.sold_out = body.sold_out
+    db.commit()
     return product_out(product, tenant_phone(db, user.tenant_id))
 
 

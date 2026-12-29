@@ -130,3 +130,33 @@ def test_screenshot_claims_payment():
 def test_paid_without_awaiting_order_is_just_unknown():
     _, replies, actions = say({}, "paid")
     assert actions == [] and "Send a product code" in replies[0]
+
+
+def many(n):
+    return [{**MUG, "code": f"P{i}", "name": f"Item {i}"} for i in range(1, n + 1)]
+
+
+def test_more_pages_through_the_menu_and_wraps():
+    prods = many(25)
+    state, replies, _ = say({}, "hi", products=prods)
+    assert "P10 ·" in replies[0] and "P11" not in replies[0] and "Reply MORE" in replies[0]
+    state, replies, _ = say(state, "More", products=prods)
+    assert "P11 ·" in replies[0] and "P20 ·" in replies[0] and "Reply MORE" in replies[0]
+    state, replies, _ = say(state, "more", products=prods)
+    assert "P21 ·" in replies[0] and "P25 ·" in replies[0] and "Reply MORE" not in replies[0]
+    state, replies, _ = say(state, "more", products=prods)
+    assert "P1 ·" in replies[0]  # wrapped to the first page
+
+
+def test_more_on_a_fresh_chat_shows_first_page_and_is_not_a_strike():
+    state, replies, _ = say({}, "more", products=many(25))
+    assert "P1 ·" in replies[0] and state["strikes"] == 0
+    assert "Reply MORE" not in say({}, "hi", products=many(10))[1][0]
+
+
+def test_sold_out_product_is_listed_but_not_orderable():
+    prods = [K12 | {"sold_out": True}, MUG]
+    assert "K12 · Blue kurta · SOLD OUT" in say({}, "hi", products=prods)[1][0]
+    state, replies, actions = say({}, "K12", products=prods)
+    assert "sold out" in replies[0] and "stage" not in state and not actions
+    assert say({}, "MUG1", products=prods)[0]["stage"] == "qty"
