@@ -1,4 +1,5 @@
 from decimal import Decimal
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
@@ -19,7 +20,7 @@ class ProductIn(BaseModel):
     price: Decimal = Field(gt=0, le=1_000_000, description="Rupees, up to 2 decimals")
     description: str | None = None
     image_url: str | None = None
-    options: list[str] = Field(default_factory=list, max_length=20, description="Variant choices, e.g. sizes")
+    options: list[Annotated[str, Field(max_length=100)]] = Field(default_factory=list, max_length=20, description="Variant choices, e.g. sizes")
     hidden: bool = False
     sold_out: bool = False
 

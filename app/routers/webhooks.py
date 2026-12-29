@@ -1,8 +1,9 @@
 import hmac
 import logging
+from datetime import timedelta
 
 from fastapi import APIRouter, Body, Depends, HTTPException
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session as DB
 
@@ -16,6 +17,7 @@ from app.security import now
 log = logging.getLogger("webhooks")
 router = APIRouter(prefix="/webhooks", tags=["webhooks"], include_in_schema=False)
 
+FLOOD_PER_HOUR = 100  # inbound messages per buyer; beyond this they are dropped, not stored or sent to n8n
 STOP_REPLY = "Done. You won't get offers or payment reminders from us. You'll still get updates on orders you place."
 
 
@@ -64,7 +66,7 @@ def inbound(db: DB, channel: Channel, data: dict) -> None:
     if m is None:
         key = (data.get("key") or {})
         if key.get("remoteJid") and not key["remoteJid"].endswith(("@g.us", "@broadcast", "@newsletter")):
-            log.warning("dropped inbound message %s from %s (unresolved sender)", key.get("id"), key["remoteJid"])
+            log.warning("dropped inbound message %s from ...%s (unresolved sender)", key.get("id"), key["remoteJid"].split("@")[0][-4:])  # no full phone in logs
         return
     tenant_id = channel.tenant_id
     upsert = insert(Contact).values(tenant_id=tenant_id, phone=m["phone"], name=m["name"], opt_in="unknown", bot_state={})
@@ -76,13 +78,23 @@ def inbound(db: DB, channel: Channel, data: dict) -> None:
     set_ = {"last_inbound_at": now()} | ({"name": m["name"]} if m["name"] else {})
     upsert = upsert.values(last_inbound_at=now())
     contact_id = db.execute(upsert.on_conflict_do_update(index_elements=["tenant_id", "phone"], set_=set_).returning(Contact.id)).scalar()
+    is_stop = m["type"] == "text" and (m["text"] or "").strip().upper() == "STOP"
+    recent = db.scalar(select(func.count()).select_from(Message).where(
+        Message.contact_id == contact_id, Message.direction == "in", Message.created_at > now() - timedelta(hours=1)))
+    if recent >= FLOOD_PER_HOUR and not is_stop:
+        if recent == FLOOD_PER_HOUR:
+            log.warning("contact %s sent %s messages in an hour; dropping more until it slows", contact_id, recent)
+            store_message(db, tenant_id=tenant_id, contact_id=contact_id, direction="in", type="other", text="[further messages dropped: too many in an hour]",
+                          media_url=None, location=None, provider_msg_id=m["provider_msg_id"], status="received",
+                          bot_result={"skipped": "flood", "replies": [], "actions": [], "sent": 0})  # one marker so the seller sees why
+        return
     msg = store_message(db, tenant_id=tenant_id, contact_id=contact_id, direction="in", type=m["type"], text=m["text"], media_url=m["media_url"], location=m["location"], provider_msg_id=m["provider_msg_id"], status="received")
     if msg is None:
         return  # duplicate delivery
     contact = db.get(Contact, contact_id)
     db.refresh(contact)
 
-    if m["type"] == "text" and (m["text"] or "").strip().upper() == "STOP":
+    if is_stop:
         contact.opt_in, contact.opt_in_at = "out", now()
         msg.bot_result = {"skipped": "stop", "replies": [], "actions": [], "sent": 0}
         emit(db, tenant_id, "contact.opted_out", {"contact_id": contact.id, "phone": contact.phone})
@@ -93,4 +105,7 @@ def inbound(db: DB, channel: Channel, data: dict) -> None:
             pass  # opt-out is recorded either way
         return
 
-    emit(db, tenant_id, "message.received", contact_event_data(contact) | {"message_id": msg.id, "type": m["type"], "text": m["text"], "location": m["location"]})
+    data = contact_event_data(contact)
+    if data["bot_paused"]:  # a person is handling this chat: the bot must never pick this message up later
+        msg.bot_result = {"skipped": "paused", "replies": [], "actions": [], "sent": 0}
+    emit(db, tenant_id, "message.received", data | {"message_id": msg.id, "type": m["type"], "text": m["text"], "location": m["location"]})

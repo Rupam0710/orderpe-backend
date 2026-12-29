@@ -7,7 +7,7 @@ def test_create_and_link(client, make_tenant, connect):
     tenant, h = make_tenant()
     connect(tenant, phone="+919800000000")
     p = client.post("/api/products", json=K12, headers=h).json()
-    assert p["price"] == "799.00" and p["price_paise"] == 79900 and p["options"] == ["S", "M", "L"]
+    assert p["price_paise"] == 79900 and "price" not in p and p["options"] == ["S", "M", "L"]
     assert p["order_link"].startswith("https://wa.me/919800000000?text=") and "K12" in p["order_link"]
 
 

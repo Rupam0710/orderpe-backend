@@ -18,7 +18,9 @@ def test_unofficial_connect_returns_qr_then_open_marks_connected(client, db, mak
     ch = db.scalar(select(Channel))
     assert fake_gw.created[0]["webhook_url"].endswith(f"/webhooks/evolution/{ch.id}/{ch.webhook_secret}")
     post_webhook(client, ch, {"event": "connection.update", "data": {"state": "open", "wuid": "919800000000@s.whatsapp.net"}})
-    assert client.get("/api/channel", headers=h).json() == {"provider": "unofficial", "status": "connected", "phone": "+919800000000"}
+    body = client.get("/api/channel", headers=h).json()
+    assert body.pop("ban_risk_notice").startswith("The unofficial connection")  # shown for as long as the risky provider is in use
+    assert body == {"provider": "unofficial", "status": "connected", "phone": "+919800000000"}
     assert db.scalar(select(Event).where(Event.type == "channel.status_changed")).payload["data"]["status"] == "connected"
 
 
@@ -27,6 +29,7 @@ def test_official_connect_verifies_and_never_returns_or_stores_plain_token(clien
     _, h = make_tenant()
     r = client.post("/api/channel/connect", json={"provider": "official", "phone_number_id": "123", "access_token": "EAAG-SECRET", "waba_id": "456"}, headers=h)
     assert r.status_code == 200 and r.json()["status"] == "connected" and r.json()["phone"] == "+919811111111"
+    assert r.json()["ban_risk_notice"] is None
     assert "EAAG-SECRET" not in r.text and "EAAG-SECRET" not in client.get("/api/channel", headers=h).text
     raw = db.execute(text("SELECT credentials_enc FROM channels")).scalar()
     assert raw and "EAAG-SECRET" not in raw

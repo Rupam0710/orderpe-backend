@@ -3,7 +3,11 @@
 Payload shapes were read from Evolution 2.3.8 source (whatsapp.baileys.service.ts, whatsapp.business.service.ts).
 """
 
+import logging
+import secrets
+
 import httpx
+import segno
 
 from app.config import settings
 
@@ -70,6 +74,31 @@ class Gateway:
         return msg_id
 
 
+class FakeGateway(Gateway):
+    """GATEWAY_FAKE=1: demos without a phone. Reports "open" (connected on refresh), sends nothing, returns fake message ids. Never in production."""
+
+    def _call(self, method: str, path: str, json: dict | None = None) -> dict:
+        raise GatewayError("fake gateway makes no calls")
+
+    def create_instance(self, name: str, provider: str, webhook_url: str, creds: dict | None = None) -> dict:
+        return {"qrcode": self.qr(name)} if provider == "unofficial" else {}
+
+    def qr(self, name: str) -> dict:
+        return {"base64": segno.make(f"OrderPe demo {name}", error="m").png_data_uri(scale=6)}
+
+    def state(self, name: str) -> str:
+        return "open"
+
+    def delete_instance(self, name: str) -> None:
+        pass
+
+    def send_text(self, name: str, phone: str, text: str) -> str:
+        return f"FAKE-{secrets.token_hex(8)}"
+
+    def send_template(self, name: str, phone: str, template: str, language: str, params: list[str]) -> str:
+        return f"FAKE-{secrets.token_hex(8)}"
+
+
 # Delivery status words from both providers -> our status
 STATUS_MAP = {"SERVER_ACK": "sent", "SENT": "sent", "DELIVERY_ACK": "delivered", "DELIVERED": "delivered", "READ": "read", "PLAYED": "read", "ERROR": "failed", "FAILED": "failed"}
 STATUS_RANK = {"sent": 1, "delivered": 2, "read": 3, "failed": 4}
@@ -105,6 +134,8 @@ def parse_message(data: dict) -> dict | None:
 
 def verify_cloud_credentials(phone_number_id: str, access_token: str, transport: httpx.BaseTransport | None = None) -> str:
     """Ask Meta whether the token can see this phone number. Returns its E.164 display number."""
+    if settings.gateway_fake:
+        return "+919800000000"
     try:
         with httpx.Client(transport=transport, timeout=15) as http:
             r = http.get(f"https://graph.facebook.com/v20.0/{phone_number_id}", params={"fields": "display_phone_number"}, headers={"Authorization": f"Bearer {access_token}"})
@@ -116,4 +147,6 @@ def verify_cloud_credentials(phone_number_id: str, access_token: str, transport:
     return f"+{digits}"
 
 
-gateway = Gateway()
+if settings.gateway_fake:
+    logging.getLogger("gateway").warning("GATEWAY_FAKE=1: WhatsApp is simulated, no message reaches anyone")
+gateway = FakeGateway() if settings.gateway_fake else Gateway()

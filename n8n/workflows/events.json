@@ -14,10 +14,11 @@
       "parameters": {
         "httpMethod": "POST",
         "path": "events",
-        "responseMode": "onReceived",
+        "responseMode": "lastNode",
         "options": {
           "rawBody": true
-        }
+        },
+        "responseData": "noData"
       }
     },
     {
@@ -91,7 +92,7 @@
       "parameters": {
         "fromEmail": "={{ $env.NOTIFY_FROM_EMAIL }}",
         "toEmail": "={{ $json.data.notify_email }}",
-        "subject": "={{ 'A buyer needs you on WhatsApp (' + $json.data.tenant_name + ')' }}",
+        "subject": "={{ 'A buyer needs you on WhatsApp (' + String($json.data.tenant_name).replace(/[\\x00-\\x1f\\x7f]/g, ' ') + ')' }}",
         "emailFormat": "text",
         "text": "={{ ($json.data.name || 'A buyer') + ' (' + $json.data.phone + ') needs a reply. Reason: ' + $json.data.reason + '.\\nThe bot is paused for this chat for 24 hours. Reply from your WhatsApp or the conversation API.' }}",
         "options": {}

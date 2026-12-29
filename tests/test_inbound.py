@@ -79,3 +79,20 @@ def test_location_and_image_stored(client, db, make_tenant, connect):
     post_webhook(client, ch, inbound_payload(msg_id="I1", imageMessage={"url": "https://mmg/x.jpg"}))
     types = {m.type for m in db.scalars(select(Message))}
     assert types == {"location", "image"}
+
+
+def test_flooding_buyer_is_capped_per_hour_but_stop_still_works(client, db, make_tenant, connect):
+    from sqlalchemy import func, select
+
+    from app.models import Contact, Event, Message
+    from app.routers.webhooks import FLOOD_PER_HOUR
+
+    tenant, _ = make_tenant()
+    ch = connect(tenant)
+    for i in range(FLOOD_PER_HOUR + 5):
+        post_webhook(client, ch, inbound_payload(text=f"spam {i}", msg_id=f"F{i}"))
+    msgs = db.scalars(select(Message).order_by(Message.id)).all()
+    assert len(msgs) == FLOOD_PER_HOUR + 1 and msgs[-1].bot_result["skipped"] == "flood"
+    assert db.scalar(select(func.count()).select_from(Event).where(Event.type == "message.received")) == FLOOD_PER_HOUR
+    post_webhook(client, ch, inbound_payload(text="STOP", msg_id="FSTOP"))
+    assert db.scalar(select(Contact)).opt_in == "out"

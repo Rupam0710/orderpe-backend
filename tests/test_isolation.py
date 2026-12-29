@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import select
 
 from app.main import app
-from app.models import Contact, Message, Order, Product, User
+from app.models import Contact, Message, Product, User
 from app.orders import Line, create_order
 from app.security import now
 from tests.conftest import PASSWORD, SVC
@@ -18,9 +18,11 @@ CASES = {
     ("POST", "/api/contacts/{contact_id}/messages"): {"text": "hi"},
     ("POST", "/api/contacts/{contact_id}/takeover"): None,
     ("POST", "/api/contacts/{contact_id}/resume"): None,
+    ("DELETE", "/api/contacts/{contact_id}"): None,
     ("GET", "/api/products/{product_id}"): None,
     ("PUT", "/api/products/{product_id}"): {"code": "Z1", "name": "x", "price": "1"},
     ("DELETE", "/api/products/{product_id}"): None,
+    ("PATCH", "/api/products/{product_id}/sold-out"): {"sold_out": True},
     ("GET", "/api/orders/{order_id}"): None,
     ("POST", "/api/orders/{order_id}/status"): {"status": "paid"},
     ("GET", "/svc/tenants/{tenant_id}/contacts/{contact_id}"): None,
@@ -32,11 +34,15 @@ CASES = {
     ("POST", "/svc/tenants/{tenant_id}/orders/{order_id}/remind"): None,
 }
 # Routes scoped to the caller's own tenant with no id to swap; listed so the coverage check stays honest.
-NO_FOREIGN_ID = {"/svc/tenants/{tenant_id}/channel", "/svc/tenants/{tenant_id}/products"}
+NO_FOREIGN_ID = {"/svc/tenants/{tenant_id}/channel", "/svc/tenants/{tenant_id}/products",
+                 "/api/pay/{token}", "/api/pay/{token}/claim"}  # public: the pay token is the credential, not a tenant id
 
 
 def test_every_id_route_is_covered():
-    routes = {(m, r.path) for r in app.routes if re.match(r"^/(api|svc)/", getattr(r, "path", "")) and "{" in r.path for m in r.methods - {"HEAD"}}
+    # app.openapi(), not app.routes: included routers don't flatten into app.routes on current FastAPI, so walking it saw nothing.
+    paths = app.openapi()["paths"]
+    routes = {(m.upper(), p) for p, ops in paths.items() if re.match(r"^/(api|svc)/", p) and "{" in p for m in ops}
+    assert len(routes) > 20, "route discovery found too few routes; the check would pass vacuously"
     body_id_routes = {("POST", "/svc/tenants/{tenant_id}/messages"), ("POST", "/svc/tenants/{tenant_id}/bot/step")}
     missing = {r for r in routes if r not in CASES and r[1] not in NO_FOREIGN_ID} - body_id_routes
     assert not missing, f"add these routes to the isolation suite: {sorted(missing)}"

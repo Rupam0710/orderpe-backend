@@ -80,12 +80,12 @@ from datetime import timedelta  # noqa: E402
 
 from sqlalchemy import func  # noqa: E402
 
-from app.bot import step  # noqa: E402
-from app.catalog import find_by_code, rupees  # noqa: E402
+from app.bot import rs, step  # noqa: E402
+from app.catalog import find_by_code  # noqa: E402
 from app.events import emit  # noqa: E402
-from app.models import Message, Order, OrderLine, User  # noqa: E402
-from app.orders import Line, change_status, create_order, due_reminders, pay_link, send_reminder  # noqa: E402
-from app.routers.orders import order_out  # noqa: E402
+from app.models import Message, Order, User  # noqa: E402
+from app.orders import Line, change_status, create_order, due_reminders, move, pay_link, send_reminder  # noqa: E402
+from app.routers.orders import order_detail  # noqa: E402
 from app.routers.webhooks import contact_event_data  # noqa: E402
 
 STATE_TTL = timedelta(hours=24)
@@ -97,7 +97,7 @@ class StepIn(BaseModel):
 
 
 def order_placed_text(order: Order) -> str:
-    total = f"₹{rupees(order.total_paise)}".replace(".00", "")
+    total = rs(order.total_paise)
     if order.payment_method == "cod":
         return f"Order #{order.number} confirmed! Please keep {total} ready to pay in cash on delivery."
     return f"Order #{order.number} placed! Total {total}.\nPay with any UPI app here: {pay_link(order)}\nReply PAID once you've paid."
@@ -146,6 +146,7 @@ def run_one(db: DB, tenant: Tenant, contact: Contact, msg: Message) -> list[str]
     awaiting = db.scalar(select(Order.number).where(Order.contact_id == contact.id, Order.status == "awaiting_payment").order_by(Order.id.desc()))
     turns = db.scalar(select(func.count()).select_from(Message).where(
         Message.contact_id == contact.id, Message.direction == "in", Message.bot_result.is_not(None),
+        Message.bot_result["skipped"].as_string().is_(None),  # paused/STOP messages weren't bot turns
         Message.created_at > now() - timedelta(hours=24)))
     products = [{"code": p.code, "name": p.name, "price_paise": p.price_paise, "options": p.options, "description": p.description, "image_url": p.image_url, "sold_out": p.sold_out}
                 for p in db.scalars(select(Product).where(Product.tenant_id == tenant.id, Product.hidden.is_(False)).order_by(Product.id))]
@@ -172,9 +173,11 @@ def run_one(db: DB, tenant: Tenant, contact: Contact, msg: Message) -> list[str]
             result["order_number"] = order.number
         elif a["type"] == "claim_payment":
             order = db.scalar(select(Order).where(Order.tenant_id == tenant.id, Order.contact_id == contact.id, Order.number == a["number"]))
-            if order and order.status == "awaiting_payment":
-                order.status = "payment_claimed"
-                emit(db, tenant.id, "order.status_changed", {"order_id": order.id, "number": order.number, "from": "awaiting_payment", "to": "payment_claimed", "tracking": None, "actor": "buyer"})
+            if order:
+                try:
+                    move(db, order, "payment_claimed", actor="buyer")
+                except HTTPException:
+                    pass  # staff moved it first, e.g. already marked paid
         elif a["type"] == "handoff":
             pause(db, contact, now() + HANDOFF_PAUSE)
             owner = db.scalar(select(User.email).where(User.tenant_id == tenant.id, User.role == "owner"))
@@ -188,9 +191,7 @@ def run_one(db: DB, tenant: Tenant, contact: Contact, msg: Message) -> list[str]
 
 @router.get("/orders/{order_id}")
 def get_order(tenant_id: int, order_id: int, db: DB = Depends(get_db)) -> dict:
-    o = owned(db, Order, order_id, tenant_id)
-    lines = list(db.scalars(select(OrderLine).where(OrderLine.order_id == o.id).order_by(OrderLine.id)))
-    return order_out(o, db.get(Contact, o.contact_id), lines)
+    return order_detail(db, tenant_id, order_id)
 
 
 class SvcStatusIn(BaseModel):

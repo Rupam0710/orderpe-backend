@@ -56,6 +56,11 @@ def new_session(db: DB, user: User) -> str:
     return token
 
 
+def purge_sessions(db: DB) -> int:
+    """Delete sessions idle past the TTL; they can never be used again. Caller commits."""
+    return db.execute(delete(Session).where(Session.last_used_at < now() - SESSION_TTL)).rowcount
+
+
 def end_session(db: DB, token: str) -> None:
     db.execute(delete(Session).where(Session.token_hash == sha256(token)))
     db.commit()

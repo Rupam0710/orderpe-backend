@@ -52,6 +52,8 @@ def test_owner_adds_staff_and_staff_cannot_touch_settings(client, make_tenant):
     token = client.post("/api/auth/login", json={"email": "ravi@example.com", "password": PASSWORD}).json()["token"]
     staff = {"Authorization": f"Bearer {token}"}
     assert client.get("/api/tenant/settings", headers=staff).status_code == 403
+    me = client.get("/api/auth/me", headers=staff).json()  # staff read the shop name and channel here instead
+    assert me["role"] == "staff" and me["tenant"] == {"name": "Asha Kurtis"} and me["channel"] == {"provider": None, "status": "none", "phone": None}
     assert client.patch("/api/tenant/settings", json={"cod_allowed": True}, headers=staff).status_code == 403
     assert client.post("/api/tenant/staff", json={"email": "z@example.com", "password": PASSWORD}, headers=staff).status_code == 403
 
@@ -70,3 +72,68 @@ def test_owner_removes_staff_but_not_other_tenants_users(client, make_tenant):
     sid = client.post("/api/tenant/staff", json={"email": "ravi@example.com", "password": PASSWORD}, headers=a).json()["id"]
     assert client.delete(f"/api/tenant/staff/{sid}", headers=b).status_code == 404
     assert client.delete(f"/api/tenant/staff/{sid}", headers=a).status_code == 204
+
+
+def test_overlong_or_blank_inputs_are_422_not_500(client, make_tenant):
+    _, h = make_tenant()
+    for body in ({"name": "x" * 201}, {"name": "   "}, {"payee_name": "x" * 101}, {"vpa": "a" * 95 + "@okicici"}):
+        assert client.patch("/api/tenant/settings", json=body, headers=h).status_code == 422, body
+    assert client.patch("/api/tenant/settings", json={"name": "  Asha Kurtis  "}, headers=h).json()["name"] == "Asha Kurtis"
+    assert client.post("/api/tenant/staff", json={"email": "a" * 250 + "@x.in", "password": PASSWORD}, headers=h).status_code == 422
+    product = {"code": "K1", "name": "Kurta", "price": "10", "options": ["x" * 101]}
+    assert client.post("/api/products", json=product, headers=h).status_code == 422
+
+
+def test_failed_logins_are_throttled_per_email(client, make_tenant):
+    make_tenant(owner_email="o@example.com")
+    for _ in range(10):
+        assert client.post("/api/auth/login", json={"email": "o@example.com", "password": "nope-nope-nope"}).status_code == 401
+    r = client.post("/api/auth/login", json={"email": "O@example.com ", "password": PASSWORD})
+    assert r.status_code == 429 and 0 < int(r.headers["retry-after"]) <= 900
+    assert client.post("/api/auth/login", json={"email": "other@example.com", "password": "x"}).status_code == 401
+
+
+def test_success_resets_the_failure_count(client, make_tenant):
+    make_tenant(owner_email="o@example.com")
+    for _ in range(3):
+        for _ in range(9):
+            client.post("/api/auth/login", json={"email": "o@example.com", "password": "nope-nope-nope"})
+        assert client.post("/api/auth/login", json={"email": "o@example.com", "password": PASSWORD}).status_code == 200
+
+
+def test_password_change_signs_out_other_sessions(client, make_tenant):
+    _, h = make_tenant(owner_email="o@example.com")
+    other = {"Authorization": "Bearer " + client.post("/api/auth/login", json={"email": "o@example.com", "password": PASSWORD}).json()["token"]}
+    url = "/api/auth/password"
+    assert client.post(url, json={"current_password": "wrong-wrong", "new_password": "a-new-password"}, headers=h).status_code == 403
+    assert client.post(url, json={"current_password": PASSWORD, "new_password": "short"}, headers=h).status_code == 422
+    assert client.post(url, json={"current_password": PASSWORD, "new_password": "a-new-password"}, headers=h).status_code == 204
+    assert client.get("/api/auth/me", headers=h).status_code == 200 and client.get("/api/auth/me", headers=other).status_code == 401
+    assert client.post("/api/auth/login", json={"email": "o@example.com", "password": PASSWORD}).status_code == 401
+    assert client.post("/api/auth/login", json={"email": "o@example.com", "password": "a-new-password"}).status_code == 200
+
+
+def test_idle_session_expires_and_is_purged(client, db, make_tenant):
+    from datetime import timedelta
+
+    from app.models import Session
+    from app.security import SESSION_TTL, now, purge_sessions
+
+    _, h = make_tenant()
+    db.execute(Session.__table__.update().values(last_used_at=now() - SESSION_TTL - timedelta(minutes=1)))
+    db.commit()
+    assert client.get("/api/auth/me", headers=h).status_code == 401
+    assert purge_sessions(db) == 1
+    db.commit()
+
+
+def test_login_throttle_forgets_expired_and_successful_emails(client, make_tenant, monkeypatch):
+    from app.routers import auth
+
+    make_tenant(owner_email="o@example.com")
+    client.post("/api/auth/login", json={"email": "ghost@example.com", "password": "x"})
+    assert "ghost@example.com" in auth._fails
+    monkeypatch.setattr(auth, "FAIL_WINDOW", -1)  # every failure is now expired
+    client.post("/api/auth/login", json={"email": "o@example.com", "password": PASSWORD})
+    client.post("/api/auth/login", json={"email": "ghost@example.com", "password": PASSWORD})
+    assert "o@example.com" not in auth._fails and list(auth._fails["ghost@example.com"]) and len(auth._fails) == 1

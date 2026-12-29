@@ -19,6 +19,16 @@ docker compose up -d --build
 | n8n | http://localhost:5690 | Workflows |
 | Postgres | localhost:5433 | Databases: app, evolution, n8n, app_test |
 
+**Upgrading an existing stack** (volume created before Evolution and n8n had their own Postgres roles): add `EVOLUTION_DB_PASSWORD` and `N8N_DB_PASSWORD` to `.env` (32+ random characters each), then run once:
+
+```bash
+docker compose up -d postgres
+docker compose exec postgres sh /docker-entrypoint-initdb.d/20-roles.sh   # idempotent; hands their tables to the new roles
+docker compose up -d
+```
+
+A fresh volume runs that script automatically.
+
 First run only: import and publish the n8n workflows and the dev SMTP credential with `./scripts/n8n_import.sh`. Re-run it after editing anything in `n8n/`.
 
 | Also running | URL |
@@ -30,6 +40,8 @@ Create a seller (platform admin):
 ```bash
 docker compose exec -e ADMIN_OWNER_PASSWORD='<10+ chars>' app python -m app.admin create-tenant --name "Asha Kurtis" --vpa asha@okicici --owner-email asha@example.com
 ```
+
+Demo data instead (two sellers, orders in every status, chats): `docker compose exec app python scripts/seed_demo.py [--reset]`. Logins are printed at the end (password `orderpe-demo-1`, or `DEMO_PASSWORD`). For demos without a phone, set `GATEWAY_FAKE=1` in `.env` and run `docker compose up -d app`: WhatsApp is simulated, connects on the first status refresh and sends nothing. Never use it in production. Never connect a real WhatsApp number to a demo seller: the seeded buyer numbers look real, and payment reminders would go to them.
 
 The seller then logs in at `/docs`: call `POST /api/auth/login`, click **Authorize**, paste the token, and use the `/api/*` endpoints.
 
@@ -121,14 +133,20 @@ stateDiagram-v2
 
 ### Event delivery and failed events
 
-The app sends events to n8n one at a time, in order. When n8n doesn't accept an event, the app retries it with a growing delay and holds back the events after it. After 10 failed attempts (about 85 minutes), it marks the event `failed` and the events behind it go out. The app logs each event it gives up on at error level.
+The app sends events to n8n one at a time, in order (one deliverer at a time, even with several workers). n8n answers only after the workflow has run, so a failed bot step or email is retried instead of lost. When n8n doesn't accept an event, the app retries it with a growing delay and holds back the events after it:
+- **n8n unreachable, restarting or its workflow unpublished** (no connection, 404, 502, 503, 504): retried for up to 24 hours, so an outage doesn't drop buyer replies.
+- **The workflow ran and failed** (500, for example a bad signature, a bot step error, or the SMTP server refusing a handoff email) or any other refusal: after 10 attempts (about 85 minutes) the event is marked `failed` so one bad event can't hold up every seller. While it retries, **events for every seller wait behind it**, so a broken SMTP credential delays all bot replies by up to 85 minutes per handoff. Watch for `pending` events with `attempts > 0`.
+
+The app logs each event it gives up on at error level. Delivered events are deleted after 30 days (`EVENT_RETENTION_DAYS`); failed ones are kept for re-sending.
+
+Privacy housekeeping runs hourly: chat messages older than 180 days are deleted (`MESSAGE_RETENTION_DAYS`, 0 = keep forever; orders are kept), and an owner can erase one buyer on request with `DELETE /api/contacts/{id}`.
 
 ```mermaid
 stateDiagram-v2
     [*] --> pending: event written with the change
     pending --> delivered: n8n answers 2xx
     pending --> pending: any other answer, retry later (5s, 10s, 20s... up to 1h)
-    pending --> failed: 10 failed attempts (about 85 min)
+    pending --> failed: workflow error 10 times (~85 min), or n8n down for 24 h
     failed --> pending: you reset it by hand
     delivered --> [*]
 ```
@@ -151,7 +169,7 @@ Re-sent buyer messages (`message.received`) get bot replies hours late. Re-send 
 
 Run once per provider and note the result here.
 
-1. Expose the app and Evolution over https (for example `cloudflared tunnel --url http://localhost:8100` and the same for 8180). Set `APP_PUBLIC_URL` and `EVOLUTION_PUBLIC_URL` to the tunnel URLs, then run `docker compose up -d`.
+1. Expose the app and Evolution over https (for example `cloudflared tunnel --url http://localhost:8100` and the same for 8180). Set `APP_PUBLIC_URL` and `EVOLUTION_PUBLIC_URL` to the tunnel URLs, then run `docker compose up -d`. A tunnel straight at port 8100 also publishes `/svc` (one key for every tenant), `/webhooks` and `/docs`: fine for a short test, but for a pilot put `deploy/Caddyfile` in front (only `/pay/*` and `/api/*` get through) and set `APP_ENV=production`, which refuses to start with `GATEWAY_FAKE=1`, an http `APP_PUBLIC_URL`, placeholder or short secrets, or a database password under 16 characters, and turns off `/docs`. To change the app's own database password on an existing volume: `docker compose exec postgres psql -U app -c "ALTER ROLE app PASSWORD '<new>'"`, put the same value in `POSTGRES_PASSWORD`, then `docker compose up -d`. The app still connects as the Postgres superuser; only Evolution and n8n have their own limited roles.
 2. Create a tenant, log in, add product K12 (`POST /api/products`).
 3. **Unofficial:** `POST /api/channel/connect {"provider":"unofficial","accept_ban_risk":true}`, then scan the returned QR (a data URL; open it in a browser) from WhatsApp → Linked devices.
    **Official:** Evolution 2.3.8 stores the Meta token in a 255-char column, but long-lived tokens are longer (connect fails with Prisma `P2000`). Once per fresh database: `docker compose exec postgres psql -U app evolution -c 'ALTER TABLE evolution_api."Instance" ALTER COLUMN token TYPE varchar(1024);'`, then `docker compose restart evolution`.
@@ -169,9 +187,12 @@ Run once per provider and note the result here.
 
 | Component | Version | Why pinned |
 |---|---|---|
-| Evolution API | `v2.3.8` | Latest stable. **2.4.0+ requires licence activation** (see below) and is still a release candidate (rc3, Dec 2026) |
-| n8n | `3.7.5` | Latest release at time of writing |
-| Postgres | `17-alpine` | |
+| Evolution API | `v2.3.8` | **Known vulnerable:** it ships Baileys 7.0.0-rc.9 (CVE-2026-48063, spoofed incoming messages; Trivy also reports 17 critical). The fix is 2.4.0 (Baileys 7.2.0, released 2026-12-29), which **requires licence activation** (see below), so upgrading is a business decision. Until then, the bot can be fooled into claiming payment for a buyer, so staff must check the bank before marking an order paid |
+| n8n | `3.7.5` | 3.7.6 exists but fixes none of the 9 HIGH findings |
+| Postgres | `17-alpine` | Trivy flags gosu (Go stdlib CVE-2025-68121); gosu only runs at container start to drop privileges. Re-pull when docker-library rebuilds it |
+| Mailpit | `v1.35.1` | Dev only; v1.27 had 3 critical findings |
+
+The app image runs `apt-get upgrade` at build time and runs as a non-root user: rebuild it (`docker compose build --pull app`) to pick up OS fixes.
 
 ### Before upgrading Evolution API to 2.4+
 
@@ -180,7 +201,7 @@ From 2.4.0, every Evolution instance must be activated against the Evolution Fou
 - Register through `/manager/login`.
 - Use headless auto-activation with the `EVOLUTION_OPERATOR_EMAIL` env var (added in 2.4.0-rc2).
 
-Also run its new migration (`RuntimeConfig` table). Before upgrading, check the cost and terms at https://docs.evolutionfoundation.com.br/licensing.
+Also run its new migration (`RuntimeConfig` table). Back up the `evolution` database first; there is no clean way back to 2.3.8. Its `connection.update` close reasons also change (440 and 408 now end the session), so update the terminal-reason list in `app/routers/webhooks.py`. Before upgrading, check the cost and terms at https://docs.evolutionfoundation.com.br/licensing.
 
 ## Third-party notices
 

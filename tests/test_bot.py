@@ -160,3 +160,20 @@ def test_sold_out_product_is_listed_but_not_orderable():
     state, replies, actions = say({}, "K12", products=prods)
     assert "sold out" in replies[0] and "stage" not in state and not actions
     assert say({}, "MUG1", products=prods)[0]["stage"] == "qty"
+
+
+def test_price_change_mid_chat_asks_again_at_the_new_price():
+    state, replies, _ = run("K12", "2", "1", "Priya", "12 MG Road, Pune 411001")
+    assert state["stage"] == "confirm" and "₹799" in replies[0]
+    dearer = K12 | {"price_paise": 99900}
+    state, replies, actions = step(state, {"type": "text", "text": "1", "location": None}, ctx(products=[dearer, MUG]))
+    assert actions == [] and state["stage"] == "confirm" and "changed" in replies[0] and "₹999" in replies[1]
+    state, _, actions = step(state, {"type": "text", "text": "1", "location": None}, ctx(products=[dearer, MUG]))
+    assert actions[0]["type"] == "create_order"
+
+
+def test_removed_option_mid_chat_asks_for_the_option_again():
+    state, _, _ = run("K12", "3", "1", "Priya", "12 MG Road, Pune 411001")  # picked L
+    no_l = K12 | {"options": ["S", "M"]}
+    state, replies, actions = step(state, {"type": "text", "text": "1", "location": None}, ctx(products=[no_l, MUG]))
+    assert actions == [] and state["stage"] == "option" and state["option"] is None and "1. S\n2. M" in replies[1]

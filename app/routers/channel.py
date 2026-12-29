@@ -32,8 +32,8 @@ class ConnectIn(BaseModel):
 
 def channel_out(c: Channel | None) -> dict:
     if c is None:
-        return {"status": "none", "ban_risk_notice": BAN_RISK_NOTICE}
-    return {"provider": c.provider, "status": c.status, "phone": c.phone}
+        return {"provider": None, "status": "none", "phone": None, "ban_risk_notice": BAN_RISK_NOTICE}
+    return {"provider": c.provider, "status": c.status, "phone": c.phone, "ban_risk_notice": BAN_RISK_NOTICE if c.provider == "unofficial" else None}
 
 
 @router.get("")
