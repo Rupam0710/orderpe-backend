@@ -41,10 +41,14 @@ td{{padding:4px 0;border-bottom:1px solid #eee}} td:last-child{{text-align:right
 </body></html>"""
 
 
+def pay_link_live(order: Order) -> bool:
+    return order.payment_method == "upi" and not (order.status in FINISHED and now() - order.updated_at > LINK_AFTER_FINISH)
+
+
 def upi_order(db: DB, token: str) -> Order:
     """The UPI order behind a pay token, or 404. The token is the only credential, so short ones never match."""
     order = db.scalar(select(Order).where(Order.pay_token == token)) if len(token) >= 32 else None
-    if order is None or order.payment_method != "upi" or (order.status in FINISHED and now() - order.updated_at > LINK_AFTER_FINISH):
+    if order is None or not pay_link_live(order):
         raise HTTPException(404, "Not found")
     return order
 

@@ -35,7 +35,8 @@ CASES = {
 }
 # Routes scoped to the caller's own tenant with no id to swap; listed so the coverage check stays honest.
 NO_FOREIGN_ID = {"/svc/tenants/{tenant_id}/channel", "/svc/tenants/{tenant_id}/products",
-                 "/api/pay/{token}", "/api/pay/{token}/claim"}  # public: the pay token is the credential, not a tenant id
+                 "/api/pay/{token}", "/api/pay/{token}/claim",  # public: the pay token is the credential, not a tenant id
+                 "/api/buyer/orders/{order_id}"}  # scoped by the buyer's phone, not a tenant: 404 for another phone is in test_buyer
 
 
 def test_every_id_route_is_covered():

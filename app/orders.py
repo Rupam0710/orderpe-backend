@@ -12,7 +12,7 @@ from app.catalog import rupees
 from app.config import settings
 from app.events import emit
 from app.messaging import SendRefused, send_message
-from app.models import Contact, Order, OrderLine, Product, Tenant
+from app.models import Contact, Order, OrderLine, OrderStatusHistory, Product, Tenant
 from app.security import now
 
 # status -> statuses it may move to, and who may make that move
@@ -60,6 +60,7 @@ def create_order(db: DB, tenant: Tenant, contact: Contact, lines: list[Line], *,
                   buyer_name=buyer_name, address=address, location=location, pay_token=secrets.token_urlsafe(32))
     db.add(order)
     db.flush()
+    db.add(OrderStatusHistory(order_id=order.id, status=order.status, at=now()))
     for ln in lines:  # snapshot: later product edits never change this order
         db.add(OrderLine(tenant_id=tenant.id, order_id=order.id, product_id=ln.product.id, code=ln.product.code, name=ln.product.name,
                          option=ln.option, quantity=ln.quantity, unit_price_paise=ln.product.price_paise))
@@ -79,6 +80,7 @@ def move(db: DB, order: Order, new: str, *, actor: str, tracking: str | None = N
     if TRANSITIONS[order.status].get(new) != actor:
         raise HTTPException(409, f"Cannot move order #{order.number} from {order.status} to {new}")
     old, order.status = order.status, new
+    db.add(OrderStatusHistory(order_id=order.id, status=new, at=now()))
     if new == "shipped" and tracking:
         order.tracking = tracking.strip()
     emit(db, order.tenant_id, "order.status_changed", {"order_id": order.id, "number": order.number, "from": old, "to": new, "tracking": order.tracking, "actor": actor})

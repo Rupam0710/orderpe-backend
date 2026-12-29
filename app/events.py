@@ -91,9 +91,9 @@ def prune(db: DB) -> dict:
     from sqlalchemy import delete
 
     from app.models import Message
-    from app.security import purge_sessions
+    from app.security import purge_buyer, purge_sessions
 
-    out = {"sessions": purge_sessions(db)}
+    out = {"sessions": purge_sessions(db), "buyer": purge_buyer(db)}
     out["events"] = db.execute(delete(Event).where(Event.status == "delivered", Event.delivered_at < now() - timedelta(days=settings.event_retention_days))).rowcount
     if settings.message_retention_days > 0:
         out["messages"] = db.execute(delete(Message).where(Message.created_at < now() - timedelta(days=settings.message_retention_days))).rowcount
