@@ -3,7 +3,7 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import select
 
-from app.models import Contact, Event, Message, Order, Product
+from app.models import Channel, Contact, Event, Message, Order, Product
 from app.security import now
 from tests.conftest import SVC, inbound_payload, post_webhook
 
@@ -161,3 +161,31 @@ def test_cod_turned_off_mid_chat_replies_instead_of_crashing(chat, db):
     r = say("1")
     assert "couldn't place that order" in r["replies"][-1] and db.scalar(select(Order)) is None
     assert "Blue kurta" in say("K12")["replies"][0]  # the buyer isn't stuck
+
+
+def test_messages_during_takeover_are_not_replayed_or_counted_after_resume(chat, client, db, fake_gw):
+    tenant, h, say = chat
+    say("K12")
+    contact_id, ch = db.scalar(select(Contact.id)), db.scalar(select(Channel))
+    client.post(f"/api/contacts/{contact_id}/takeover", headers=h)
+    tenant.bot_daily_cap = 3
+    db.commit()
+    for i in range(5):  # buyer chats with staff; n8n never runs the bot for these
+        post_webhook(client, ch, inbound_payload(text=f"question {i}", msg_id=f"TK{i}"))
+    paused = db.scalars(select(Message).where(Message.provider_msg_id.like("TK%"))).all()
+    assert len(paused) == 5 and all(m.bot_result["skipped"] == "paused" for m in paused)
+    client.post(f"/api/contacts/{contact_id}/resume", headers=h)
+    sent = len(fake_gw.sent)
+    r = say("hello")
+    assert r["actions"] == [] and len(fake_gw.sent) == sent + 1 and "Send a product code" in fake_gw.sent[-1]["text"]
+
+
+def test_bot_claim_after_staff_marked_paid_keeps_paid(chat, client, db):
+    tenant, h, say = chat
+    for t in ("K12", "1", "1", "Priya", "12 MG Road, Pune 411001", "1"):
+        say(t)
+    order = db.scalar(select(Order))
+    assert client.post(f"/api/orders/{order.id}/status", json={"status": "paid"}, headers=h).status_code == 200
+    say("PAID")  # buyer's claim lands after staff already confirmed payment
+    db.expire_all()
+    assert db.scalar(select(Order)).status == "paid"

@@ -26,28 +26,40 @@ import threading  # noqa: E402
 from datetime import timedelta  # noqa: E402
 
 import httpx  # noqa: E402
-from sqlalchemy import select  # noqa: E402
+from sqlalchemy import select, text  # noqa: E402
 
 from app.config import settings  # noqa: E402
 from app.db import SessionLocal  # noqa: E402
 
 log = logging.getLogger("events")
 MAX_BACKOFF = timedelta(hours=1)
-# ~85 min of retries; then dead-letter so one stuck event can't silence every tenant. Re-send by setting status back to pending.
+# A workflow error (n8n answers 500) or any other refusal is retried ~85 min, then dead-lettered so one
+# poison event can't silence every tenant. Re-send by setting status back to pending.
 MAX_ATTEMPTS = 10
+# n8n unreachable, restarting or its workflow unpublished: not the event's fault, so keep it for a day
+# instead of dropping buyer replies during an outage.
+TRANSIENT = {0, 404, 502, 503, 504}
+MAX_AGE = timedelta(hours=24)
+DELIVERY_LOCK = 4711  # pg advisory lock id: one deliverer at a time keeps strict order across workers
 
 
 def sign(body: bytes) -> str:
     return "sha256=" + hmac.new(settings.events_hmac_secret.encode(), body, hashlib.sha256).hexdigest()
 
 
+def give_up(ev: Event, code: int) -> bool:
+    if code in TRANSIENT:
+        return now() - ev.created_at > MAX_AGE
+    return ev.attempts >= MAX_ATTEMPTS
+
+
 def deliver_due(db: DB, http: httpx.Client, batch: int = 50) -> int:
-    """POST pending events to n8n strictly in creation order, retrying any non-2xx until accepted
-    (n8n answers 404 while the workflow is unpublished, so a 4xx is not permanent).
-    Stops at the first event that is not due or fails, unless that failure was its last attempt:
+    """POST pending events to n8n strictly in creation order, retrying any non-2xx until accepted.
+    Stops at the first event that is not due or fails, unless it is given up on (see give_up):
     then it is marked failed and later events go ahead. Returns how many were delivered."""
-    rows = db.scalars(select(Event).where(Event.status == "pending")
-                      .order_by(Event.created_at, Event.id).limit(batch).with_for_update(skip_locked=True)).all()
+    if not db.scalar(text("SELECT pg_try_advisory_xact_lock(:k)"), {"k": DELIVERY_LOCK}):
+        return 0  # another worker is delivering
+    rows = db.scalars(select(Event).where(Event.status == "pending").order_by(Event.seq).limit(batch)).all()
     delivered = 0
     for ev in rows:
         if ev.next_attempt_at > now():
@@ -64,29 +76,51 @@ def deliver_due(db: DB, http: httpx.Client, batch: int = 50) -> int:
             if ev.attempts == 0 or ev.attempts % 10 == 0:
                 log.warning("n8n did not accept event %s (%s): HTTP %s, attempt %s", ev.id, ev.type, code, ev.attempts + 1)
             ev.attempts += 1
-            if ev.attempts >= MAX_ATTEMPTS:
+            if give_up(ev, code):
                 ev.status = "failed"
                 log.error("giving up on event %s (%s) after %s attempts: HTTP %s", ev.id, ev.type, ev.attempts, code)
                 continue
-            ev.next_attempt_at = now() + min(timedelta(seconds=5 * 2 ** ev.attempts), MAX_BACKOFF)
+            ev.next_attempt_at = now() + min(timedelta(seconds=5 * 2 ** min(ev.attempts, 20)), MAX_BACKOFF)
             break
     db.commit()
     return delivered
 
 
+def prune(db: DB) -> dict:
+    """Housekeeping, hourly: idle sessions, old delivered events, and chats past MESSAGE_RETENTION_DAYS if set."""
+    from sqlalchemy import delete
+
+    from app.models import Message
+    from app.security import purge_sessions
+
+    out = {"sessions": purge_sessions(db)}
+    out["events"] = db.execute(delete(Event).where(Event.status == "delivered", Event.delivered_at < now() - timedelta(days=settings.event_retention_days))).rowcount
+    if settings.message_retention_days > 0:
+        out["messages"] = db.execute(delete(Message).where(Message.created_at < now() - timedelta(days=settings.message_retention_days))).rowcount
+    db.commit()
+    return out
+
+
+PRUNE_EVERY = timedelta(hours=1)
+
+
 def start_delivery_loop() -> threading.Event | None:
-    """Background thread; returns a stop flag. Disabled when OUTBOX_POLL_SECONDS=0 or no n8n URL."""
+    """Background thread for delivery and hourly prune(); returns a stop flag. Disabled when OUTBOX_POLL_SECONDS=0 or no n8n URL."""
     if settings.outbox_poll_seconds <= 0 or not settings.n8n_events_url:
         return None
     stop = threading.Event()
 
     def run():
-        with httpx.Client(timeout=15) as http:
+        last_prune = now() - PRUNE_EVERY
+        with httpx.Client(timeout=30) as http:  # n8n answers after the bot step has run
             while not stop.is_set():
                 try:
                     with SessionLocal() as db:
                         while deliver_due(db, http) == 50:
                             pass
+                        if now() - last_prune >= PRUNE_EVERY:
+                            last_prune = now()
+                            log.info("pruned %s", prune(db))
                 except Exception:  # keep the loop alive; the event stays pending
                     log.exception("event delivery failed")
                 stop.wait(settings.outbox_poll_seconds)

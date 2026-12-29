@@ -1,14 +1,14 @@
 from datetime import datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
-from sqlalchemy import func, or_, select
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from pydantic import BaseModel, Field
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.orm import Session as DB
 
 from app.db import get_db
 from app.messaging import SendRefused, send_message
-from app.models import Contact, Message, Order, Tenant, User
-from app.security import current_user, now, owned
+from app.models import Contact, Event, Message, Order, Tenant, User
+from app.security import current_user, now, owned, owner_user
 
 router = APIRouter(prefix="/api/contacts", tags=["contacts"])
 
@@ -34,28 +34,33 @@ def pause(db: DB, contact: Contact, until: datetime | None) -> None:
 
 
 @router.get("")
-def list_contacts(q: str | None = None, limit: int = 50, offset: int = 0, user: User = Depends(current_user), db: DB = Depends(get_db)) -> list[dict]:
+def list_contacts(response: Response, q: str | None = Query(None, max_length=100), limit: int = Query(50, ge=1), offset: int = Query(0, ge=0), user: User = Depends(current_user), db: DB = Depends(get_db)) -> list[dict]:
     orders = select(Order.contact_id, func.count().label("n")).where(Order.tenant_id == user.tenant_id).group_by(Order.contact_id).subquery()
     stmt = select(Contact, func.coalesce(orders.c.n, 0)).outerjoin(orders, orders.c.contact_id == Contact.id).where(Contact.tenant_id == user.tenant_id)
     if q:
         like = f"%{q.strip()}%"
         stmt = stmt.where(or_(Contact.phone.ilike(like), Contact.name.ilike(like)))
+    response.headers["X-Total-Count"] = str(db.scalar(select(func.count()).select_from(stmt.subquery())))
     stmt = stmt.order_by(Contact.last_inbound_at.desc().nulls_last(), Contact.id.desc()).limit(min(limit, 200)).offset(offset)
     return [contact_out(c, n) for c, n in db.execute(stmt)]
 
 
 @router.get("/{contact_id}/messages")
-def thread(contact_id: int, before_id: int | None = None, limit: int = 50, user: User = Depends(current_user), db: DB = Depends(get_db)) -> dict:
+def thread(contact_id: int, before_id: int | None = None, after_id: int | None = None, limit: int = Query(50, ge=1), user: User = Depends(current_user), db: DB = Depends(get_db)) -> dict:
+    """Oldest first. before_id pages back from the newest; after_id returns only newer messages (for polling)."""
     contact = owned(db, Contact, contact_id, user.tenant_id)
     stmt = select(Message).where(Message.contact_id == contact.id)
-    if before_id:
-        stmt = stmt.where(Message.id < before_id)
-    rows = list(db.scalars(stmt.order_by(Message.id.desc()).limit(min(limit, 200))))
-    return {"contact": contact_out(contact), "messages": [message_out(m) for m in reversed(rows)]}
+    if after_id is not None:
+        rows = list(db.scalars(stmt.where(Message.id > after_id).order_by(Message.id).limit(min(limit, 200))))
+    else:
+        if before_id:
+            stmt = stmt.where(Message.id < before_id)
+        rows = list(reversed(db.scalars(stmt.order_by(Message.id.desc()).limit(min(limit, 200))).all()))
+    return {"contact": contact_out(contact), "messages": [message_out(m) for m in rows]}
 
 
 class ReplyIn(BaseModel):
-    text: str
+    text: str = Field(max_length=4096)
 
 
 @router.post("/{contact_id}/messages", status_code=201)
@@ -83,3 +88,23 @@ def resume(contact_id: int, user: User = Depends(current_user), db: DB = Depends
     pause(db, contact, None)
     db.commit()
     return contact_out(contact)
+
+
+ERASED_NAME = "Erased buyer"
+
+
+def erase(db: DB, contact: Contact) -> None:
+    """Remove a buyer's personal data (privacy request). Orders stay for the seller's accounts, minus name and
+    address; chats and the outbox events that copied them are deleted. Caller commits."""
+    db.execute(delete(Message).where(Message.contact_id == contact.id))
+    db.execute(delete(Event).where(Event.tenant_id == contact.tenant_id, Event.payload["data"]["contact_id"].as_integer() == contact.id))
+    db.execute(update(Order).where(Order.contact_id == contact.id).values(buyer_name=ERASED_NAME, address=None, location=None))
+    contact.phone, contact.name, contact.opt_in, contact.opt_in_at = f"erased-{contact.id}", None, "out", now()
+    contact.last_inbound_at, contact.bot_paused_until, contact.bot_state, contact.bot_state_updated_at = None, None, {}, None
+
+
+@router.delete("/{contact_id}", status_code=204)
+def erase_contact(contact_id: int, user: User = Depends(owner_user), db: DB = Depends(get_db)) -> None:
+    """Owner only. Irreversible. If the buyer messages again they start as a new contact."""
+    erase(db, owned(db, Contact, contact_id, user.tenant_id))
+    db.commit()

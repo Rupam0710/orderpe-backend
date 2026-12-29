@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session as DB
@@ -20,13 +20,20 @@ class TemplateRef(BaseModel):
 
 
 class SettingsIn(BaseModel):
-    name: str | None = None
-    vpa: str | None = None
-    payee_name: str | None = None
+    name: str | None = Field(None, min_length=1, max_length=200)
+    vpa: str | None = Field(None, max_length=100)
+    payee_name: str | None = Field(None, min_length=1, max_length=100)
     cod_allowed: bool | None = None
     reminder_delay_hours: int | None = Field(None, ge=1, le=72)
     bot_daily_cap: int | None = Field(None, ge=1, le=200)
     template_map: dict[str, TemplateRef] | None = None
+
+    @field_validator("name", "payee_name", mode="before")
+    @classmethod
+    def _strip(cls, v):
+        if isinstance(v, str) and any(ord(ch) < 32 or ord(ch) == 127 for ch in v):
+            raise ValueError("must not contain control characters")  # the name goes into email subjects
+        return v.strip() if isinstance(v, str) else v
 
 
 def settings_out(t: Tenant) -> dict:
@@ -56,7 +63,7 @@ def update_settings(body: SettingsIn, user: User = Depends(owner_user), db: DB =
 
 
 class StaffIn(BaseModel):
-    email: str
+    email: str = Field(max_length=254)
     password: str
 
 

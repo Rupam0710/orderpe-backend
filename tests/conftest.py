@@ -3,12 +3,15 @@ import os
 # Must be set before app modules import settings.
 # Always the test database, even if DATABASE_URL is exported: the session fixture drops its schema.
 os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL", "postgresql+psycopg://app:app@localhost:5433/app_test")
-os.environ.setdefault("SECRET_KEY", "8Wl1oTzHk5Y3vQ6q0iGmJbXfR2sUeN9pDcAaKwLtEyM=")
-os.environ.setdefault("SERVICE_API_KEY", "test-service-key")
-os.environ.setdefault("EVENTS_HMAC_SECRET", "test-hmac")
-os.environ.setdefault("N8N_EVENTS_URL", "http://n8n.test/webhook/events")
-os.environ.setdefault("EVOLUTION_API_KEY", "test-evo-key")
-os.environ.setdefault("OUTBOX_POLL_SECONDS", "0")  # 0 = no background loop in tests
+os.environ["SECRET_KEY"] = "8Wl1oTzHk5Y3vQ6q0iGmJbXfR2sUeN9pDcAaKwLtEyM="
+os.environ["SERVICE_API_KEY"] = "test-service-key"
+os.environ["EVENTS_HMAC_SECRET"] = "test-hmac"
+os.environ["N8N_EVENTS_URL"] = "http://n8n.test/webhook/events"
+os.environ["EVOLUTION_API_KEY"] = "test-evo-key"
+os.environ["OUTBOX_POLL_SECONDS"] = "0"  # 0 = no background loop in tests
+# Forced, not defaulted: values exported in the shell (e.g. GATEWAY_FAKE=1 from .env) must not change test behaviour.
+os.environ.update(APP_ENV="dev", GATEWAY_FAKE="0", APP_PUBLIC_URL="http://localhost:8000", APP_INTERNAL_URL="http://localhost:8000",
+                  EVOLUTION_URL="http://localhost:8080", MESSAGE_RETENTION_DAYS="0", EVENT_RETENTION_DAYS="30")
 
 import pytest
 from alembic import command
@@ -30,6 +33,9 @@ def _migrate():
 @pytest.fixture(autouse=True)
 def _clean():
     yield
+    from app.routers.auth import _fails
+
+    _fails.clear()  # login throttle is in memory
     tables = ", ".join(t.name for t in Base.metadata.sorted_tables)
     if tables:
         with engine.begin() as conn:

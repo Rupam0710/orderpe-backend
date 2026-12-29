@@ -77,10 +77,63 @@ def test_event_is_dead_lettered_after_max_attempts_and_queue_moves_on(db, make_t
     for i in range(2):
         emit(db, tenant.id, "message.received", {"i": i})
         db.commit()
-    stuck = db.scalars(select(Event).order_by(Event.created_at, Event.id)).first()
+    stuck = db.scalars(select(Event).order_by(Event.seq)).first()
     stuck.attempts = MAX_ATTEMPTS - 1
     db.commit()
     http = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(500 if json.loads(r.content)["data"]["i"] == 0 else 200)))
     assert deliver_due(db, http) == 1
     db.refresh(stuck)
     assert stuck.status == "failed" and stuck.attempts == MAX_ATTEMPTS
+
+
+def test_outage_never_dead_letters_before_a_day_but_does_after(db, make_tenant):
+    from datetime import timedelta
+
+    from app.events import MAX_ATTEMPTS
+    from app.security import now
+
+    tenant, _ = make_tenant()
+    emit(db, tenant.id, "message.received", {"i": 0})
+    db.commit()
+    ev = db.scalar(select(Event))
+    ev.attempts = MAX_ATTEMPTS + 5
+    db.commit()
+    for code in (503, 404, 502):
+        deliver_due(db, httpx.Client(transport=httpx.MockTransport(lambda r, c=code: httpx.Response(c))))
+        db.refresh(ev)
+        assert ev.status == "pending", code
+        ev.next_attempt_at = now()
+        db.commit()
+    ev.created_at = now() - timedelta(hours=25)
+    db.commit()
+    deliver_due(db, httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(503))))
+    db.refresh(ev)
+    assert ev.status == "failed"
+
+
+def test_connection_refused_is_transient(db, make_tenant):
+    from app.events import MAX_ATTEMPTS
+
+    tenant, _ = make_tenant()
+    emit(db, tenant.id, "message.received", {"i": 0})
+    db.commit()
+    ev = db.scalar(select(Event))
+    ev.attempts = MAX_ATTEMPTS
+
+    def refuse(r):
+        raise httpx.ConnectError("refused")
+
+    db.commit()
+    deliver_due(db, httpx.Client(transport=httpx.MockTransport(refuse)))
+    db.refresh(ev)
+    assert ev.status == "pending"
+
+
+def test_events_from_one_transaction_go_out_in_emit_order(db, make_tenant):
+    tenant, _ = make_tenant()
+    for i in range(20):
+        emit(db, tenant.id, "message.received", {"i": i})
+    db.commit()  # same created_at for all twenty
+    seen = []
+    http = httpx.Client(transport=httpx.MockTransport(lambda r: seen.append(json.loads(r.content)["data"]["i"]) or httpx.Response(200)))
+    assert deliver_due(db, http) == 20 and seen == list(range(20))

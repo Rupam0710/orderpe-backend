@@ -78,3 +78,17 @@ def test_verify_cloud_credentials():
     bad = httpx.MockTransport(lambda r: httpx.Response(401, json={}))
     with pytest.raises(GatewayError):
         verify_cloud_credentials("123", "bad", transport=bad)
+
+
+def test_fake_gateway_connects_and_sends_without_network():
+    from app.gateway import FakeGateway
+
+    gw = FakeGateway()
+    assert gw.create_instance("t1", "unofficial", "http://x")["qrcode"]["base64"].startswith("data:image/png;base64,")
+    assert gw.create_instance("t1", "official", "http://x") == {}
+    assert gw.state("t1") == "open"
+    a, b = gw.send_text("t1", "+919800000001", "hi"), gw.send_template("t1", "+919800000001", "tpl", "en", [])
+    assert a.startswith("FAKE-") and b.startswith("FAKE-") and a != b
+    gw.delete_instance("t1")
+    with pytest.raises(GatewayError):
+        gw._call("GET", "/anything")

@@ -87,9 +87,30 @@ def quote(product: dict) -> str:
     return "\n".join(lines)
 
 
+def snapshot(product: dict) -> dict:
+    return {k: product.get(k) for k in ("code", "name", "price_paise", "options")}
+
+
 def start(product: dict) -> dict:
-    keep = {k: product.get(k) for k in ("code", "name", "price_paise", "options")}
-    return {"stage": "option" if product.get("options") else "qty", "product": keep, "strikes": 0}
+    return {"stage": "option" if product.get("options") else "qty", "product": snapshot(product), "strikes": 0}
+
+
+def changed(state: dict, products: list[dict]) -> dict | None:
+    """The state updated to the live product if its price or the chosen option changed mid-chat, else None.
+    A product that vanished or sold out is left to the order step, which refuses it."""
+    live = next((p for p in products if p["code"] == state["product"]["code"]), None)
+    if live is None:
+        return None
+    option, options = state.get("option"), live.get("options") or []
+    option_gone = option is not None and option not in options
+    if live["price_paise"] == state["product"]["price_paise"] and not option_gone and bool(options) == bool(state["product"].get("options")):
+        return None
+    new = dict(state) | {"product": snapshot(live), "strikes": 0}
+    if options and (option_gone or option is None):
+        new |= {"stage": "option", "option": None}
+    elif not options:
+        new["option"] = None
+    return new
 
 
 def handoff(reason: str) -> tuple[dict, list[str], list[dict]]:
@@ -162,6 +183,8 @@ def step(state: dict, msg: dict, ctx: dict) -> tuple[dict, list[str], list[dict]
             ok = True
     elif stage == "confirm":
         if text in YES_WORDS:
+            if fresh := changed(state, products):
+                return fresh, [f"Sorry, {fresh['product']['name']} changed while we were chatting.", question(fresh, ctx)], []
             p = state["product"]
             action = {"type": "create_order", "code": p["code"], "option": state.get("option"), "quantity": state["qty"],
                       "buyer_name": state["name"], "address": state.get("address"), "location": state.get("location"),

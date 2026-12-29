@@ -64,7 +64,7 @@ def create_order(db: DB, tenant: Tenant, contact: Contact, lines: list[Line], *,
         db.add(OrderLine(tenant_id=tenant.id, order_id=order.id, product_id=ln.product.id, code=ln.product.code, name=ln.product.name,
                          option=ln.option, quantity=ln.quantity, unit_price_paise=ln.product.price_paise))
     emit(db, tenant.id, "order.created", {"order_id": order.id, "number": number, "contact_id": contact.id, "status": order.status,
-                                          "payment_method": payment_method, "total": rupees(order.total_paise)})
+                                          "payment_method": payment_method, "total_paise": order.total_paise})
     return order
 
 
@@ -72,15 +72,26 @@ def allowed_next(order: Order, actor: str = "staff") -> list[str]:
     return [s for s, who in TRANSITIONS[order.status].items() if who == actor]
 
 
-def change_status(db: DB, tenant: Tenant, order: Order, new: str, *, actor: str, tracking: str | None = None) -> dict:
-    """Move an order and tell the buyer. Commits. Raises HTTPException(409) on an illegal move.
-    The status change stands even if the buyer can't be messaged; the result says so."""
+def move(db: DB, order: Order, new: str, *, actor: str, tracking: str | None = None) -> None:
+    """Change status and emit, without committing. Locks the order row and re-reads it first, so two
+    concurrent moves can't both pass the check. Raises HTTPException(409) on an illegal move."""
+    db.refresh(order, with_for_update=True)
     if TRANSITIONS[order.status].get(new) != actor:
         raise HTTPException(409, f"Cannot move order #{order.number} from {order.status} to {new}")
     old, order.status = order.status, new
     if new == "shipped" and tracking:
         order.tracking = tracking.strip()
-    emit(db, tenant.id, "order.status_changed", {"order_id": order.id, "number": order.number, "from": old, "to": new, "tracking": order.tracking, "actor": actor})
+    emit(db, order.tenant_id, "order.status_changed", {"order_id": order.id, "number": order.number, "from": old, "to": new, "tracking": order.tracking, "actor": actor})
+
+
+def change_status(db: DB, tenant: Tenant, order: Order, new: str, *, actor: str, tracking: str | None = None) -> dict:
+    """Move an order and tell the buyer. Commits. Raises HTTPException(409) on an illegal move.
+    The status change stands even if the buyer can't be messaged; the result says so."""
+    try:
+        move(db, order, new, actor=actor, tracking=tracking)
+    except HTTPException:
+        db.rollback()  # release the row lock
+        raise
     db.commit()
 
     notified, reason = False, None
@@ -96,11 +107,12 @@ def change_status(db: DB, tenant: Tenant, order: Order, new: str, *, actor: str,
 
 
 def due_reminders(db: DB) -> list[tuple[int, int]]:
-    """(tenant_id, order_id) of UPI orders still awaiting payment past their tenant's delay and never reminded."""
+    """(tenant_id, order_id) of UPI orders still awaiting payment past their tenant's delay and never reminded.
+    Opted-out buyers are left out here, not just skipped at send time, so they can't fill the batch."""
     from sqlalchemy import func, text
 
-    stmt = (select(Order.tenant_id, Order.id).join(Tenant, Tenant.id == Order.tenant_id)
-            .where(Order.status == "awaiting_payment", Order.reminded_at.is_(None),
+    stmt = (select(Order.tenant_id, Order.id).join(Tenant, Tenant.id == Order.tenant_id).join(Contact, Contact.id == Order.contact_id)
+            .where(Order.status == "awaiting_payment", Order.reminded_at.is_(None), Contact.opt_in != "out",
                    Order.created_at <= func.now() - Tenant.reminder_delay_hours * text("interval '1 hour'"))
             .order_by(Order.id).limit(500))
     return [tuple(r) for r in db.execute(stmt)]
