@@ -38,7 +38,9 @@ def test_takeover_pauses_24h_and_events_say_paused(client, db, make_tenant, conn
     post_webhook(client, ch, inbound_payload(msg_id="B"))
     last = db.scalars(select(Event).where(Event.type == "message.received").order_by(Event.created_at.desc())).first()
     assert last.payload["data"]["bot_paused"] is True
-    assert client.post(f"/api/contacts/{cid}/resume", headers=h).json()["bot_paused_until"] is None
+    assert client.get("/api/contacts", headers=h).json()[0]["paused_reason"] == "takeover"
+    resumed = client.post(f"/api/contacts/{cid}/resume", headers=h).json()
+    assert resumed["bot_paused_until"] is None and resumed["paused_reason"] is None
 
 
 def test_thread_and_staff_reply(client, db, make_tenant, connect, fake_gw):
@@ -114,3 +116,34 @@ def test_prune_drops_idle_sessions_and_old_delivered_events_only(db, make_tenant
     assert db.scalar(select(func.count()).select_from(Event)) == 3
     monkeypatch.setattr(settings, "message_retention_days", 30)
     assert prune(db)["messages"] == 0
+
+
+def test_list_last_message_needs_reply_filter_and_lapsed_reason(client, db, make_tenant):
+    tenant, h = make_tenant()
+    a = Contact(tenant_id=tenant.id, phone="+919800000001", name="Asked", opt_in="unknown", bot_state={}, last_inbound_at=now(),
+                bot_paused_until=now() + timedelta(hours=1), bot_paused_reason="asked")
+    lapsed = Contact(tenant_id=tenant.id, phone="+919800000002", name="Lapsed", opt_in="unknown", bot_state={},
+                     last_inbound_at=now() - timedelta(hours=1), bot_paused_until=now() - timedelta(minutes=1), bot_paused_reason="takeover")
+    quiet = Contact(tenant_id=tenant.id, phone="+919800000003", name="Quiet", opt_in="unknown", bot_state={})
+    db.add_all([a, lapsed, quiet])
+    db.flush()
+    db.add_all([Message(tenant_id=tenant.id, contact_id=a.id, direction="in", type="text", text="help", status="received"),
+                Message(tenant_id=tenant.id, contact_id=a.id, direction="out", type="text", text="A person will reply", status="sent"),
+                Message(tenant_id=tenant.id, contact_id=lapsed.id, direction="in", type="image", text=None, status="received")])
+    db.commit()
+    items = {c["name"]: c for c in client.get("/api/contacts", headers=h).json()}
+    assert items["Asked"]["paused_reason"] == "asked"
+    assert items["Asked"]["last_message"] | {"id": 0, "created_at": 0} == {"id": 0, "direction": "out", "type": "text", "text": "A person will reply", "created_at": 0}
+    assert items["Lapsed"]["paused_reason"] is None and items["Lapsed"]["bot_paused_until"] is None
+    assert items["Lapsed"]["last_message"]["type"] == "image"
+    assert items["Quiet"]["last_message"] is None
+    taken = Contact(tenant_id=tenant.id, phone="+919800000004", name="Taken", opt_in="unknown", bot_state={},
+                    bot_paused_until=now() + timedelta(hours=1), bot_paused_reason="takeover")
+    db.add(taken)
+    db.commit()
+    # Q5: a staff takeover is not "needs reply"; someone is already on it
+    r = client.get("/api/contacts?needs_reply=true", headers=h)
+    assert [c["name"] for c in r.json()] == ["Asked"] and r.headers["x-total-count"] == "1"
+    r = client.get("/api/contacts?needs_reply=false", headers=h)
+    assert sorted(c["name"] for c in r.json()) == ["Lapsed", "Quiet", "Taken"] and r.headers["x-total-count"] == "3"
+    assert client.get("/api/dashboard", headers=h).json()["pending_handoffs"] == 1

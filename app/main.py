@@ -1,6 +1,7 @@
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
 from app.events import start_delivery_loop
@@ -23,6 +24,7 @@ for r in (auth, tenant, channel, contacts, catalog, orders, dashboard, buyer, sv
     app.include_router(r.router)
 app.include_router(svc.global_router)
 app.include_router(pay.api_router)
+app.mount("/media", StaticFiles(directory=settings.media_dir, check_dir=False))  # files only: names are random, types sniffed on upload
 app.add_middleware(Hardening)
 
 

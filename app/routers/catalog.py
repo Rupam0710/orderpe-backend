@@ -1,17 +1,47 @@
+import re
+import uuid
+from urllib.parse import urlparse
 from decimal import Decimal
+from pathlib import Path
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session as DB
 
-from app.catalog import CODE_RE, RESERVED_CODES, product_out, tenant_phone, to_paise, visible_products
+from app.catalog import CODE_RE, MEDIA_PATH, RESERVED_CODES, product_out, tenant_phone, to_paise, visible_products
+from app.config import settings
 from app.db import get_db
 from app.models import Product, User
 from app.security import current_user, owned
 
 router = APIRouter(prefix="/api/products", tags=["catalog"])
+
+STORED = re.compile(re.escape(MEDIA_PATH) + r"[0-9a-f]{32}\.(jpg|png|webp)")  # what image_url holds for an upload
+
+
+def stored_path(url: str | None) -> str | None:
+    """The upload path a URL points at, on any host (the form echoes the URL it was given, maybe from an older host)."""
+    path = urlparse(url).path if url else ""
+    return path if STORED.fullmatch(path) else None
+
+
+def sniff(data: bytes) -> str | None:
+    """Extension from the file's own bytes; the client's Content-Type is never trusted, and SVG never passes."""
+    if data.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    return None
+
+
+def drop_image(stored: str | None) -> None:
+    """Delete a file this app stored. Seller-supplied https links are left alone."""
+    if stored and STORED.fullmatch(stored):
+        (Path(settings.media_dir) / "products" / stored.rsplit("/", 1)[1]).unlink(missing_ok=True)
 
 
 class ProductIn(BaseModel):
@@ -42,14 +72,20 @@ class ProductIn(BaseModel):
     @field_validator("image_url")
     @classmethod
     def _image(cls, v: str | None) -> str | None:
-        if v and not v.startswith("https://"):
+        if v and not (v.startswith("https://") or stored_path(v)):  # own uploads are http in dev
             raise ValueError("must be an https URL")
         return v or None
 
 
 def save(db: DB, product: Product, body: ProductIn) -> None:
-    for k, v in body.model_dump(exclude={"price"}).items():
+    old, new = product.image_url, body.image_url
+    if path := stored_path(new):
+        if path != old:  # else one product could adopt (and later delete) another product's stored file
+            raise HTTPException(422, {"field": "image_url", "message": "Upload the image instead of linking a stored one"})
+        new = old
+    for k, v in body.model_dump(exclude={"price", "image_url"}).items():
         setattr(product, k, v)
+    product.image_url = new
     product.price_paise = to_paise(body.price)
     db.add(product)
     try:
@@ -57,6 +93,8 @@ def save(db: DB, product: Product, body: ProductIn) -> None:
     except IntegrityError:
         db.rollback()
         raise HTTPException(409, {"field": "code", "message": f"Code {body.code} is already used by another product"})
+    if old != new:
+        drop_image(old)
 
 
 @router.get("")
@@ -96,7 +134,36 @@ def set_sold_out(product_id: int, body: SoldOutIn, user: User = Depends(current_
     return product_out(product, tenant_phone(db, user.tenant_id))
 
 
+@router.put("/{product_id}/image")
+def upload_image(product_id: int, data: bytes = Body(b"", media_type="image/jpeg"), user: User = Depends(current_user), db: DB = Depends(get_db)) -> dict:
+    """Raw JPEG, PNG or WebP bytes as the body, at most 1 MB (the app-wide body cap): downsize photos before upload."""
+    product = owned(db, Product, product_id, user.tenant_id)
+    ext = sniff(data)
+    if ext is None:
+        raise HTTPException(415, "Send a JPEG, PNG or WebP image")
+    folder = Path(settings.media_dir) / "products"
+    folder.mkdir(parents=True, exist_ok=True)
+    name = f"{uuid.uuid4().hex}.{ext}"
+    (folder / name).write_bytes(data)
+    old, product.image_url = product.image_url, MEDIA_PATH + name
+    db.commit()
+    drop_image(old)
+    return product_out(product, tenant_phone(db, user.tenant_id))
+
+
+@router.delete("/{product_id}/image")
+def clear_image(product_id: int, user: User = Depends(current_user), db: DB = Depends(get_db)) -> dict:
+    product = owned(db, Product, product_id, user.tenant_id)
+    old, product.image_url = product.image_url, None
+    db.commit()
+    drop_image(old)
+    return product_out(product, tenant_phone(db, user.tenant_id))
+
+
 @router.delete("/{product_id}", status_code=204)
 def delete_product(product_id: int, user: User = Depends(current_user), db: DB = Depends(get_db)) -> None:
-    db.delete(owned(db, Product, product_id, user.tenant_id))  # order lines keep their snapshot (product_id -> NULL)
+    product = owned(db, Product, product_id, user.tenant_id)
+    old = product.image_url
+    db.delete(product)  # order lines keep their snapshot (product_id -> NULL)
     db.commit()
+    drop_image(old)

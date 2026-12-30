@@ -31,6 +31,7 @@ def test_seed_covers_every_status_and_logs_in(client, db):
     assert {o["status"] for o in orders} == set(TRANSITIONS)
     assert [o["created_at"] for o in orders] == sorted((o["created_at"] for o in orders), reverse=True)  # newest first, as the list sorts by id
     assert any(p["sold_out"] for p in client.get("/api/products", headers=h).json())
+    assert [c["paused_reason"] for c in client.get("/api/contacts?needs_reply=true", headers=h).json()] == ["asked"]
 
 
 def test_seed_refuses_twice_and_reset_replaces_only_demo(db, make_tenant):

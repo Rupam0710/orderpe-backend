@@ -59,7 +59,7 @@ def test_help_pauses_and_emits_handoff_with_owner_email(chat, db):
     r = say("help")
     assert r["actions"] == ["handoff"]
     c = db.scalar(select(Contact))
-    assert c.bot_paused_until > now() + timedelta(hours=23)
+    assert c.bot_paused_until > now() + timedelta(hours=23) and c.bot_paused_reason == "asked"
     ev = db.scalar(select(Event).where(Event.type == "handoff.requested")).payload["data"]
     assert ev["reason"] == "asked" and ev["notify_email"].endswith("@example.com")
     assert say("hello?")["skipped"] == "paused"

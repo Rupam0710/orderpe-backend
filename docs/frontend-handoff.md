@@ -4,8 +4,8 @@ This is the one file a frontend session needs to build the OrderPe web app (sell
 
 **Contract basis**
 
-- Source of truth: the backend on branch `feature/demo-seed-fake-gateway` as of 2026-12-29 (`main` at `1dacc33` plus the changes listed below), with request schemas taken from its OpenAPI (`app.openapi()`). Every `/api` route in that OpenAPI is documented in §2.
-- **Built since the first draft** (branch `feature/demo-seed-fake-gateway`, rebuilt into the running stack): G3 seed script, G6 pay JSON, G7 fake gateway, G10 paise on orders; then batch 2: G8 dashboard, G9 `X-Total-Count`, G11 shop/channel in `/me`, G12 `after_id`, G13 order filters, G15 input limits, G18 ban-risk notice, G19 `updated_at`; then money became paise only in every JSON response (rupee strings removed); then the security-review fixes: login throttling (G16), password change (G17), contact erase, paging validation, CSV export hardening, pay-link expiry, body-size cap and security headers; then buyer sign-in (G4) and buyer orders with a status-history timeline (G5), from the OpenSpec change `add-buyer-auth`. Those sections are marked **Done**. Order, pay and fake-gateway examples were re-captured after batch 1; the `/me` and dashboard examples come from the live seeded stack.
+- Source of truth: the backend on branch `feature/seller-tools` as of 2026-12-30 (`main` at `050dcc4`, which includes the buyer work, plus `add-seller-tools`), with request schemas taken from its OpenAPI (`app.openapi()`). Every `/api` route in that OpenAPI is documented in §2.
+- **Built since the first draft** (branch `feature/demo-seed-fake-gateway`, rebuilt into the running stack): G3 seed script, G6 pay JSON, G7 fake gateway, G10 paise on orders; then batch 2: G8 dashboard, G9 `X-Total-Count`, G11 shop/channel in `/me`, G12 `after_id`, G13 order filters, G15 input limits, G18 ban-risk notice, G19 `updated_at`; then money became paise only in every JSON response (rupee strings removed); then the security-review fixes: login throttling (G16), password change (G17), contact erase, paging validation, CSV export hardening, pay-link expiry, body-size cap and security headers; then buyer sign-in (G4) and buyer orders with a status-history timeline (G5), from the OpenSpec change `add-buyer-auth` (merged as PR #3); then product image upload (G14), staff and admin password reset (G17, Q7) and the chat-list fields (G12: `paused_reason`, `last_message`, `needs_reply` filter; Q5), from the OpenSpec change `add-seller-tools` (branch `feature/seller-tools`). Those sections are marked **Done**. Order, pay and fake-gateway examples were re-captured after batch 1; the `/me` and dashboard examples come from the live seeded stack.
 - The OpenAPI declares **no response schemas**: every route returns a plain `dict`. Response shapes below come from the code and were captured by running the real app (FastAPI `TestClient`, `app_test` database, the test suite's fake WhatsApp gateway from `tests/conftest.py`). Values that come from the fake or from defaults are marked: the QR strings (`data:image/png;base64,QR`) are fake, and pay links show `http://localhost:8000` because that is the default `APP_PUBLIC_URL`. In compose, the host is whatever `.env` sets (default `http://localhost:8100`).
 - Anything not read from code is marked **(inferred)** or **(proposed)**.
 
@@ -128,6 +128,7 @@ Tenant isolation: every lookup is scoped to the caller's tenant. Another tenant'
 | GET | `/api/tenant/staff` | none | `[{id, email, role}]`, owner included, ordered by id | 403 |
 | POST | `/api/tenant/staff` | `email: string (≤254, not format-checked)`, `password: string (≥10)` | 201 `{id, email, role:"staff"}` | 409 `"Email already in use"` (case-insensitive, across all tenants); 422 `{field:"password"}` |
 | DELETE | `/api/tenant/staff/{user_id}` | none | 204 | 400 `"The owner cannot be removed"`; 404 |
+| PUT | `/api/tenant/staff/{user_id}/password` | `password: string (≥10, ≤200)` | 204. For a staff member who forgot their password: sets it and **signs them out everywhere**. Tell them the new password yourself (nothing is sent) | 400 `"Use Account to change your own password"` (owner as target); 422 `{field:"password"}`; 404 |
 
 **SettingsIn** (all optional; `null` or omitted fields are left unchanged):
 
@@ -219,7 +220,7 @@ Notes:
 
 | Method | Path | Query / body | 2xx | Errors |
 |---|---|---|---|---|
-| GET | `/api/contacts` | `q?: string` (≤100; substring of phone or name, case-insensitive), `limit=50` (1–200), `offset=0` (≥0) | `[Contact + order_count]`, sorted by `last_inbound_at` desc (nulls last), then id desc; `X-Total-Count` header | 401 |
+| GET | `/api/contacts` | `q?: string` (≤100; substring of phone or name, case-insensitive), `needs_reply?: bool` (`true` = the bot handed the chat over and is still paused, the "Needs reply" tab; staff takeovers are left out, Q5; `false` = every other chat), `limit=50` (1–200), `offset=0` (≥0) | `[Contact + order_count + last_message]`, sorted by `last_inbound_at` desc (nulls last), then id desc; `X-Total-Count` header | 401 |
 | GET | `/api/contacts/{id}/messages` | `before_id?: int` **or** `after_id?: int`, `limit=50` (≤200) | `{contact, messages}`, always **oldest first**. Default / `before_id`: the newest `limit` messages (older than `before_id`). `after_id`: the first `limit` messages newer than `after_id` (G12), for polling. If both are sent, `after_id` wins | 404 |
 | POST | `/api/contacts/{id}/messages` | `text: string` (≤ 4096 chars; trimmed, non-empty) | 201 Message | 422 `"Empty message"`; 409 `{reason}` (§3.7); 404 |
 | POST | `/api/contacts/{id}/takeover` | none | Contact, bot paused for 24 h from now | 404 |
@@ -230,14 +231,17 @@ Behaviour to know:
 
 - **Replying does not pause the bot.** If staff reply while the bot is active, the bot keeps answering the buyer's next messages. (Inferred UI rule:) offer "Take over" in the composer, and call `takeover` before the first manual reply unless the contact is already paused.
 - A reply refused with `gateway_error` is still stored as a `failed` outbound message, so it shows up in the thread on the next fetch.
-- `bot_paused_until` is returned only while it is in the future (else `null`). It covers both a bot handoff and a staff takeover; the API can't tell them apart (the `paused_reason` part of G12 is deferred).
+- `bot_paused_until` and `paused_reason` are returned only while the pause is in effect (else both `null`). `paused_reason` tells a bot handoff (`asked`, `not_understood`, `daily_cap`) from a manual pause (`takeover`); chats paused before 2026-12-30 have a `null` reason until their next pause.
+- `last_message` (list only) is the newest message in the chat, either direction: `{id, direction, type, text, created_at}`, or `null` for a contact with no messages (or whose messages were pruned). `text` is null for images, locations and other non-text types: show "Photo", "Location" and so on.
 - Messages the seller types on the phone (unofficial provider) appear in the thread as `direction: "out"`, `category: "service"`, `status: "sent"`.
 
 ```json
 // GET /api/contacts -> 200
-[{"id": 15, "phone": "+919811110003", "name": "Meena", "last_inbound_at": "2026-12-29T08:40:02.858620Z", "opt_in": "unknown", "bot_paused_until": "2026-12-30T08:40:02.866109Z", "order_count": 0},
- {"id": 9,  "phone": "+919811110002", "name": "Rahul", "last_inbound_at": "2026-12-29T08:40:02.842795Z", "opt_in": "unknown", "bot_paused_until": null, "order_count": 1},
- {"id": 1,  "phone": "+919811110001", "name": "Priya", "last_inbound_at": "2026-12-29T08:40:02.754867Z", "opt_in": "unknown", "bot_paused_until": null, "order_count": 1}]
+// live seeded stack, 2026-12-30 (pay link shortened)
+[{"id": 80, "phone": "+919811110001", "name": "Priya", "last_inbound_at": "2026-12-30T07:42:54.032624Z", "opt_in": "unknown", "bot_paused_until": null, "paused_reason": null, "order_count": 2,
+  "last_message": {"id": 231, "direction": "out", "type": "text", "text": "Order #9 placed! Total ₹2,598.\nPay with any UPI app here: <pay link>\nReply PAID once you've paid.", "created_at": "2026-12-30T07:42:59.085832Z"}},
+ {"id": 86, "phone": "+919811110003", "name": "Meena", "last_inbound_at": "2026-12-30T07:16:54.038500Z", "opt_in": "unknown", "bot_paused_until": "2026-12-31T07:16:54.038499Z", "paused_reason": "asked", "order_count": 0,
+  "last_message": {"id": 227, "direction": "out", "type": "text", "text": "Sure, the seller will reply to you here soon.", "created_at": "2026-12-30T07:16:59.038876Z"}}]
 
 // GET /api/contacts/1/messages?limit=4 -> 200
 {"contact": {"id": 1, "phone": "+919811110001", "name": "Priya", "last_inbound_at": "2026-12-29T08:40:02.754867Z", "opt_in": "unknown", "bot_paused_until": null},
@@ -268,7 +272,11 @@ Thread paging: to load older messages, pass `before_id = messages[0].id`. An emp
 | GET | `/api/products/{id}` | none | Product | 404 |
 | PUT | `/api/products/{id}` | ProductIn (**full replace**) | Product | 409, 422, 404 |
 | PATCH | `/api/products/{id}/sold-out` | `sold_out: bool` | Product | 404, 422 |
-| DELETE | `/api/products/{id}` | none | 204 (past orders keep their line snapshot) | 404 |
+| DELETE | `/api/products/{id}` | none | 204 (past orders keep their line snapshot; an uploaded image is deleted) | 404 |
+| PUT | `/api/products/{id}/image` | **Raw file bytes** as the body (not multipart, not JSON): JPEG, PNG or WebP, **≤ 1 MB**. Set `Content-Type` to the file's type | Product with `image_url: "{APP_PUBLIC_URL}/media/products/<random>.<jpg\|png\|webp>"`. Replaces (and deletes) any earlier upload | 415 `"Send a JPEG, PNG or WebP image"` (judged from the bytes, not the header; no SVG or GIF); 413 over 1 MB; 404 |
+| DELETE | `/api/products/{id}/image` | none | Product with `image_url: null` (an uploaded file is deleted; an https link is just cleared) | 404 |
+
+Image upload (G14): **downsize on the client before uploading** (canvas, longest side about 1600 px, JPEG or WebP at quality 0.8; phone photos are usually 2–5 MB). The 1 MB limit is the app-wide body cap, also set in the proxy. The image is public at its URL (WhatsApp link previews need that); file names are random.
 
 **ProductIn:**
 
@@ -278,7 +286,7 @@ Thread paging: to load older messages, pass `before_id = messages[0].id`. An emp
 | `name` | string, required | 1–200 chars |
 | `price` | decimal, required | **Rupees**, > 0 and ≤ 1,000,000; rounded half-up to paise. JSON number or string (`"799.00"`, `349.5`) |
 | `description` | string or null | No limit |
-| `image_url` | string or null | Must start with `https://`; `""` becomes null. No upload exists today (gap G14) |
+| `image_url` | string or null | Must start with `https://`, or be the product's own uploaded URL unchanged (http in dev); `""` becomes null. Changing it deletes an earlier upload. Another product's uploaded URL → 422 `{field: "image_url"}`. Upload with `PUT /{id}/image` |
 | `options` | string[] | ≤ 20 items, each ≤ 100 chars, trimmed, blanks dropped |
 | `hidden` | bool = false | Hidden products are not offered by the bot |
 | `sold_out` | bool = false | Still listed in the bot menu as SOLD OUT, but it can't be ordered |
@@ -401,7 +409,7 @@ number,created_at,status,payment_method,total,buyer_name,phone,items,address,tra
 | `awaiting_payment` | `{count, total_paise}` of all orders in `awaiting_payment`, any date |
 | `payment_claimed` | Count of orders the buyer says are paid ("payments to verify"), any date |
 | `to_ship` | Count of `paid` + `confirmed` orders, any date |
-| `pending_handoffs` | Contacts with the bot paused now (handoffs **and** manual takeovers) |
+| `pending_handoffs` | Chats where the bot handed over and is still paused, the same set as `GET /api/contacts?needs_reply=true`. Staff takeovers are not counted (Q5) |
 | `channel` | `{provider, status, phone}`, as in `/api/auth/me` |
 | `tz` | Always `"Asia/Kolkata"` |
 
@@ -499,7 +507,9 @@ One unpaid reminder is sent automatically (n8n cron every 15 min) for UPI orders
 | `last_inbound_at` | datetime or null | Opens the **24 h reply window**: free-text replies are allowed only within 24 h of this |
 | `opt_in` | `unknown` \| `in` \| `out` | `out` after the buyer sends STOP. **Nothing sets `in` today.** Opted-out buyers get no reminders but still get order updates |
 | `bot_paused_until` | datetime or null | Non-null means the bot is paused (handoff or takeover) |
+| `paused_reason` | `asked` \| `not_understood` \| `daily_cap` \| `takeover` \| null | Why the bot is paused; `null` when not paused (or paused before this field existed). The first three are bot handoffs: the buyer asked for a person, the bot didn't understand twice, or the daily bot cap was hit. `takeover` is staff (or the service API) pausing the bot |
 | `order_count` | int | List endpoint only |
+| `last_message` | `{id, direction, type, text, created_at}` or null | List endpoint only |
 
 **Bot state (internal, not exposed by the API).** The bot runs a per-contact conversation. The UI can only see "active" vs "paused".
 
@@ -564,17 +574,17 @@ Every screen has four states: **loading** (Nova `SkeletonLoader` in the final la
 
 | Screen | Endpoints | Fields shown | Empty | Error specifics | Success |
 |---|---|---|---|---|---|
-| **Login** | `POST /api/auth/login`, then `GET /api/auth/me` | email, password | n/a | 401 inline "Wrong email or password"; 429 inline "Too many failed attempts. Try again in N min" from `Retry-After` (disable the button until then); 422 inline | Store the token, go to `next` or the dashboard |
+| **Login** | `POST /api/auth/login`, then `GET /api/auth/me` | email, password; a "Forgot password?" note (no route): "Staff: ask your shop owner to reset it. Owners: contact OrderPe support." | n/a | 401 inline "Wrong email or password"; 429 inline "Too many failed attempts. Try again in N min" from `Retry-After` (disable the button until then); 422 inline | Store the token, go to `next` or the dashboard |
 | **Dashboard** | `GET /api/dashboard` (G8): counts and channel in one call, for both roles | Today's orders, revenue (₹), awaiting payment (count + ₹), payments to verify, to ship (paid + confirmed), pending handoffs, channel status banner | "No orders yet. Share a product's order link on Instagram." + link to Products | Per-card error with Retry | n/a |
 | **Orders list** | `GET /api/orders?status&limit&offset`, `GET /api/orders/export.csv?status` | #number, buyer name, phone, items summary, total ₹, payment method, status chip, age | Per filter: "No orders awaiting payment" etc. | 422 is impossible if chips use the enum | n/a |
 | **Order detail** | `GET /api/orders/{id}`, `POST /api/orders/{id}/status`; link to the chat `/chats/{buyer.contact_id}` | All Order fields, line items, address or map link from `location`, pay link (copy), tracking | n/a | 404 "Order not found"; 409 → refetch the order and show "This order changed. Refreshed." | Toast "Marked shipped". If `buyer_notified=false`, a warn toast with the §3.7 copy |
-| **Products** | `GET /api/products`, `POST`, `PUT /{id}`, `PATCH /{id}/sold-out`, `DELETE /{id}` | code, name, price ₹, options, image, hidden, sold out, order link (copy) | "Add your first product. Buyers order by sending its code." | 409 inline on code; 422 inline per field | Toast; optimistic sold-out toggle |
-| **Chats list** | `GET /api/contacts?q&limit&offset` | name or phone, last inbound time, paused badge (until), order count, opted-out badge | "No chats yet. Buyers appear here when they message your WhatsApp number." | Retry | n/a |
+| **Products** | `GET /api/products`, `POST`, `PUT /{id}`, `PATCH /{id}/sold-out`, `DELETE /{id}`, `PUT /{id}/image` (raw bytes, after the product exists), `DELETE /{id}/image` | code, name, price ₹, options, image (upload with preview, or paste an https link), hidden, sold out, order link (copy) | "Add your first product. Buyers order by sending its code." | 409 inline on code; 422 inline per field; 415 "Use a JPEG, PNG or WebP photo"; 413 should not happen after client-side downsizing | Toast; optimistic sold-out toggle |
+| **Chats list** | `GET /api/contacts?q&needs_reply&limit&offset`; tabs All / Needs reply (`needs_reply=true`) | name or phone, last message preview (text, or "Photo" etc. from `type`, "You: " prefix when `direction` is `out`) and time, paused badge with reason ("Asked for a person", "Bot didn't understand", "Daily bot limit", "Taken over") and until, order count, opted-out badge | "No chats yet. Buyers appear here when they message your WhatsApp number." | Retry | n/a |
 | **Chat thread** | `GET /api/contacts/{id}/messages?before_id&limit`, `POST …/messages`, `POST …/takeover`, `POST …/resume`, owner only: `DELETE /api/contacts/{id}` ("Erase buyer data" in an overflow menu, typed-name confirm, then back to Chats list); buyer's orders via `GET /api/orders?contact_id={id}` | Nova `ChatBubbles` (in/out, time, status ticks, failed marker), image/location/other renderers, `Composer`, bot state (Active / Paused until …), 24 h window state from `last_inbound_at` | "No messages" | 409 `outside_window` → disable the composer with the §3.7 copy; `no_channel` → link to WhatsApp connect; `gateway_error` → bubble shows failed | Bubble appended (refetch) |
 | **WhatsApp connect** (owner) | `GET /api/channel`, `POST /connect`, `GET /qr`, `POST /refresh`, `POST /disconnect` | Status, provider, phone; Nova `Stepper`: choose provider → (unofficial) accept ban risk → scan QR / (official) enter 3 credentials → connected | Status `none` = the choose-provider step | 422 inline (consent, credentials); 409 → "Disconnect first"; 502 → "WhatsApp gateway unavailable. Try again." | Connected state + number |
 | **Settings** (owner) | `GET/PATCH /api/tenant/settings` | Shop name, UPI ID, payee name, COD toggle, reminder delay (1–72 h), bot daily cap (1–200), template map (5 events × name/language) | n/a | 422 inline (`field` or `loc`) | Toast "Saved" |
 | **Account** (owner and staff) | `POST /api/auth/password`; `POST /api/auth/logout` | current password, new password (≥10), confirm (client-side match) | n/a | 403 inline on current password; 422 inline on new password | Toast "Password changed. Other devices were signed out." The current token stays valid |
-| **Staff** (owner) | `GET/POST /api/tenant/staff`, `DELETE /api/tenant/staff/{id}` | email, role; add form (email, password ≥10) | Only the owner listed: "Add staff to share the work." | 409 "Email already in use"; 422 password; 400 owner | Toast |
+| **Staff** (owner) | `GET/POST /api/tenant/staff`, `DELETE /api/tenant/staff/{id}`, `PUT /api/tenant/staff/{id}/password` ("Reset password" per staff row; not on the owner's row) | email, role; add form (email, password ≥10); reset dialog (new password ≥10, confirm) | Only the owner listed: "Add staff to share the work." | 409 "Email already in use"; 422 password; 400 owner | Toast; after a reset: "Password reset. They have been signed out; share the new password with them." |
 
 ### Buyer (sign-in and orders: §2.9 and §6 G4–G5; sign-in needs `BUYER_DEMO_OTP` until a real OTP sender exists)
 
@@ -618,13 +628,13 @@ Each gap was checked against the code at `1dacc33`; anything not exercised is ma
 
 Rebuilt on 2026-12-29; the live OpenAPI now has the sold-out route. Rebuild again after pulling backend changes: `docker compose up -d --build app`.
 
-#### G2. Same-origin access (no CORS today)
+#### G2. Same-origin access (no CORS): **decided, one domain** (Q10)
 
 `app/main.py` adds no CORS middleware (only `app/web.py`'s body-size cap and security headers).
 
 - **Recommended: same-origin proxy, zero backend change.**
-  - Dev: Vite `server.proxy` sends `/api` and `/pay` to `http://localhost:8100`.
-  - Prod: serve the built SPA and the API behind one origin (reverse proxy routes `/api` and `/pay` to the app, everything else to the SPA's static files with an `index.html` fallback; see `deploy/Caddyfile`). `/svc`, `/webhooks` and `/docs` must not be public, and with `APP_ENV=production` the app serves no `/docs` or `/openapi.json`. API responses carry `X-Frame-Options: DENY` and `X-Content-Type-Options: nosniff`; there is no CORS, so keep the SPA on the API's origin.
+  - Dev: Vite `server.proxy` sends `/api`, `/pay` and `/media` to `http://localhost:8100`.
+  - Prod: serve the built SPA and the API behind one origin (reverse proxy routes `/api`, `/pay` and `/media` to the app, everything else to the SPA's static files with an `index.html` fallback; see `deploy/Caddyfile`). `/svc`, `/webhooks` and `/docs` must not be public, and with `APP_ENV=production` the app serves no `/docs` or `/openapi.json`. API responses carry `X-Frame-Options: DENY` and `X-Content-Type-Options: nosniff`; there is no CORS, so keep the SPA on the API's origin.
   - Bearer auth means no cookie or CSRF work either way.
 - **Only if the origins must differ:** add `CORSMiddleware` with `allow_origins` from a new env var `CORS_ORIGINS` (comma-separated), `allow_methods=["*"]`, `allow_headers=["Authorization","Content-Type"]`, `expose_headers=["X-Total-Count","Retry-After","Content-Disposition"]`, `allow_credentials=False`.
 
@@ -775,7 +785,7 @@ The original proposal, kept for reference:
 - "Today" is IST midnight to now.
 - `revenue_paise` covers today's orders in `paid`, `shipped`, `delivered`, plus `confirmed` COD (definition open: Q4).
 - `to_ship` counts `paid` + `confirmed`.
-- `pending_handoffs` counts contacts with `bot_paused_until > now()` (includes manual takeovers until G12 adds a reason).
+- `pending_handoffs` counts contacts with `bot_paused_until > now()` whose `paused_reason` is not `takeover` (Q5; a null reason from before 2026-12-30 counts).
 
 #### G9. Total counts for pagination: **Done**
 
@@ -794,29 +804,25 @@ Staff get 403 on `/api/tenant/settings` and `/api/channel`, so `GET /api/auth/me
  "tenant": {"name": "Asha Kurtis"}, "channel": {"status": "connected", "phone": "+919800000001"}}
 ```
 
-#### G12. Chat ergonomics: `after_id` **Done**; the rest deferred
+#### G12. Chat ergonomics: **Done**
 
-- **Done:** `GET /api/contacts/{id}/messages?after_id=<int>` returns only newer messages (oldest first), so polling stays cheap and scroll position is kept.
-- **Deferred (needs a migration; the UI works without it):**
-  - Contact list items add `last_message: {text, type, direction, created_at}` and `paused_reason: "handoff_asked"|"handoff_not_understood"|"handoff_daily_cap"|"takeover"|null` (new column `contacts.bot_paused_reason`, set by `pause()` callers).
-  - Optional `?paused=true` filter for a "Needs reply" tab.
+- `GET /api/contacts/{id}/messages?after_id=<int>` returns only newer messages (oldest first), so polling stays cheap and scroll position is kept.
+- Contact list items carry `last_message: {id, direction, type, text, created_at} | null`, and every Contact carries `paused_reason: "asked"|"not_understood"|"daily_cap"|"takeover"|null` (column `contacts.bot_paused_reason`, set by every pause). See §2.5 and §3.4.
+- `GET /api/contacts?needs_reply=true` is the "Needs reply" tab (bot handoffs only, not staff takeovers: Q5); `X-Total-Count` follows the filter.
 
 #### G13. Order filters: **Done**
 
 On `GET /api/orders` and the CSV: `contact_id`, `q`, `created_from` / `created_to` (IST dates, inclusive). See OrderFilters in §2.7. Note that `q` is a substring match, so `q=neha` also finds "Sneha".
 
-#### G14. Product image upload
+#### G14. Product image upload: **Done** (`app/routers/catalog.py`)
 
-There's no upload today, only `image_url` (https). Proposal, which needs no new dependency (multipart would need `python-multipart`, which is not installed):
+`PUT /api/products/{id}/image` (raw bytes, JPEG/PNG/WebP, ≤ 1 MB) and `DELETE /api/products/{id}/image`; see §2.6.
 
-| Method | Path | Body | 2xx | Errors |
-|---|---|---|---|---|
-| PUT | `/api/products/{id}/image` | Raw bytes; `Content-Type: image/jpeg\|image/png\|image/webp`; ≤ 2 MB | Product with `image_url = {APP_PUBLIC_URL}/media/products/{uuid}.{ext}` | 413 too large; 415 wrong type; 404 |
-| DELETE | `/api/products/{id}/image` | none | Product with `image_url: null` | 404 |
-
-- Files go to a `media` volume, served by `StaticFiles` at `/media`. Check the magic bytes, not just the header.
-- WhatsApp link previews need `APP_PUBLIC_URL` to be public https.
-- Until this exists, the form takes an https URL.
+- The limit is 1 MB, not the 2 MB first proposed: the app-wide body cap (`app/web.py`) and the proxy (`deploy/Caddyfile`) both stop at 1 MB, so the frontend downsizes before upload.
+- Files go to the `media` volume (`MEDIA_DIR`, `/srv/media` in the container) and are served at `/media`. The type comes from the file's bytes; the extension follows it.
+- Uploaded files are deleted when replaced, cleared, changed by a product `PUT`, or when the product is deleted.
+- WhatsApp link previews need `APP_PUBLIC_URL` to be public https, and the proxy must route `/media/*` (G2).
+- Uploads are stored as a path (`/media/products/<name>`) and returned as `{APP_PUBLIC_URL}/media/...`, so they keep working when `APP_PUBLIC_URL` changes (a quick tunnel gets a new name on every restart). A form that echoes the URL from an older host is accepted.
 
 ### Tier C: correctness and hygiene (found while verifying)
 
@@ -824,7 +830,7 @@ There's no upload today, only `image_url` (https). Proposal, which needs no new 
 |---|---|---|---|
 | G15 | **Done.** Inputs longer than their DB columns caused a 500 instead of a 422. Now: settings `name` (1–200, trimmed), `payee_name` (1–100, trimmed), `vpa` (≤100), product options (≤100 each), reply `text` (≤4096), staff `email` (≤254). Live recheck: 250-char name → 422 | Exercised: `PATCH /api/tenant/settings {"name": <250 chars>}` returned 500. From column types (not exercised): `OrderLine.option` is `String(100)`, but product options have no length limit, so an order with a >100-char option fails when the bot creates it. `Tenant.name` is 200, `payee_name` 100, `vpa` 100 (the regex allows more). `ReplyIn.text` has no max (svc uses 4096) | `Field(max_length=…)` on `SettingsIn.name` (200), `payee_name` (100), `vpa` (100), each option (100), `ReplyIn.text` (4096). Also reject empty `name` |
 | G16 | **Done.** No login throttling; now 10 failures per email per 15 min → 429 with `Retry-After` (§1). Per-IP limiting was left out: behind a proxy every client shares one IP | `app/routers/auth.py` | Move the counter to the DB or Redis before running several workers |
-| G17 | **Partly done.** `POST /api/auth/password {current_password, new_password}` → 204, revoking other sessions (§2.2). Forgotten-password reset is still missing | No reset route | Reset needs an email flow: open question |
+| G17 | **Done.** `POST /api/auth/password {current_password, new_password}` → 204, revoking other sessions (§2.2). Forgotten password (Q7 decided: no email): the owner resets a staff password with `PUT /api/tenant/staff/{id}/password` (§2.3); a forgotten owner password is reset by the operator with `python -m app.admin reset-password --email …` (password from `ADMIN_OWNER_PASSWORD` or a prompt). Both sign the user out everywhere. The login throttle is in the app's memory, so a locked-out user still waits up to 15 min | `app/routers/tenant.py`, `app/admin.py` | Email or WhatsApp self-service reset only if Q7 is reopened |
 | G18 | **Done.** `ban_risk_notice` was only returned when status is `none`; now on every Channel, `null` for official | `channel_out()` | Always include it while `provider != "official"`, or the UI hardcodes the copy |
 | G19 | **Done.** No `updated_at` on Order output; now added | The column exists; `order_out()` omits it | Add it to `order_out()` |
 
@@ -841,7 +847,7 @@ There's no upload today, only `image_url` (https). Proposal, which needs no new 
 | n8n | `http://localhost:5690` |
 | Mailpit (handoff emails) | `http://localhost:8025` |
 | Postgres | `localhost:5433` (databases `app`, `app_test`, `evolution`, `n8n`) |
-| Frontend dev server (proposed) | Vite on `http://localhost:5173`, proxying `/api` and `/pay` to `http://localhost:8100` |
+| Frontend dev server (proposed) | Vite on `http://localhost:5173`, proxying `/api`, `/pay` and `/media` to `http://localhost:8100` |
 
 **Start the stack**
 
@@ -914,15 +920,15 @@ These use only the Nova components named in the brief. Props are not specified h
 
 | Screen | Details |
 |---|---|
-| Login | One card, centred. Email, password, submit. Errors inline. No sign-up link (admin-created sellers) |
+| Login | One card, centred. Email, password, submit. Errors inline. No sign-up link (admin-created sellers). "Forgot password?" opens a note, not a form (staff ask the owner; owners contact support) |
 | Dashboard | Stat cards: today's orders, revenue, awaiting payment, to verify, to ship, handoffs. Each card links to the filtered Orders list or to Chats. Owner sees a channel banner when not `connected` (warn, links to WhatsApp). Mobile: 2-column card grid |
 | Orders list | `FilterChips` for All + the 7 statuses, with "Payment to verify" first (it needs action). Desktop: `DataTable` (#, buyer, items, total, method, status, age) + `Pagination`. Mobile: full-width cards (status chip, #number, buyer, total, age) with "Load more", filters in a bottom sheet. CSV export button (desktop) |
 | Order detail | Header: #number, status chip, total. Action buttons come only from `allowed_next`: the primary action is the forward move, Cancel is secondary and destructive with a confirm, and `shipped` opens a tracking input (≤200). Mobile: actions in a sticky bottom bar / bottom sheet. Sections: items, buyer (name, phone, chat link), delivery (address or map link), payment (method, copy pay link) |
-| Products | Desktop: `DataTable` (code, name, price, options, sold-out toggle, hidden, copy order link). Mobile: cards. Add/edit in a side panel (desktop) or full-screen sheet (mobile). The form always sends all fields (PUT is a full replace). Price input in ₹. Options as chips. `SegmentedControl` for All / Visible / Hidden / Sold out (client-side) |
-| Chats | Desktop: two panes (list + thread, with the buyer's orders in a right rail at ≥1280 px). Mobile: list → thread. Thread uses `ChatBubbles` (in left, out right, time, ticks, failed state, image/location/"Unsupported message" renderers) and `Composer` at the bottom. Header: name, phone, bot state pill ("Bot active" / "Paused until 14:05") with Take over / Resume. When the 24 h window is closed, the composer is disabled with the §3.7 explanation |
+| Products | Desktop: `DataTable` (code, name, price, options, sold-out toggle, hidden, copy order link). Mobile: cards. Add/edit in a side panel (desktop) or full-screen sheet (mobile). The form always sends all fields (PUT is a full replace). Price input in ₹. Options as chips. Image: a drop zone / camera picker with preview that downsizes and uploads after save (new products need an id first), Remove, or "Paste a link instead". `SegmentedControl` for All / Visible / Hidden / Sold out (client-side) |
+| Chats | List rows: name, last-message preview and time, paused badge with its reason. Tabs All / Needs reply (`needs_reply=true`). Desktop: two panes (list + thread, with the buyer's orders in a right rail at ≥1280 px). Mobile: list → thread. Thread uses `ChatBubbles` (in left, out right, time, ticks, failed state, image/location/"Unsupported message" renderers) and `Composer` at the bottom. Header: name, phone, bot state pill ("Bot active" / "Paused until 14:05") with Take over / Resume. When the 24 h window is closed, the composer is disabled with the §3.7 explanation |
 | WhatsApp connect | `Stepper`: 1 Choose (official vs unofficial, with the ban-risk notice and a consent checkbox for unofficial) → 2 Connect (QR at 240 px+ with "Open WhatsApp › Linked devices › Link a device" steps, auto-refreshing; or the 3 credential fields for official) → 3 Connected (number, provider, Disconnect with confirm). `needs_qr` jumps to step 2 with a warn banner |
 | Settings | Sections: Shop (name), Payments (UPI ID, payee name, COD toggle), Bot (reminder delay, daily cap), WhatsApp templates (5 rows, official provider only), Appearance (theme). Save per section |
-| Staff | List (email, role chip), Add (email, password ≥10), Remove with confirm. The owner row can't be removed |
+| Staff | List (email, role chip), Add (email, password ≥10), Reset password (dialog: new password + confirm), Remove with confirm. The owner row has neither Reset nor Remove |
 
 **Buyer screens** are lightweight: no sidebar or tab bar, just a single column at ≤480 px and the seller's name as the header.
 
@@ -938,13 +944,13 @@ These use only the Nova components named in the brief. Props are not specified h
 ## 9. Open questions
 
 1. **OTP sender** (G4): still open. A platform official number with an authentication template, reverse OTP, or something else? Who owns the Meta setup? Deferred to a later change (`add-buyer-otp-sender`); until then only `BUYER_DEMO_OTP` works.
-2. **Pay link target:** keep WhatsApp links on the server HTML `/pay/{token}`, or switch `pay_link` to the SPA route now that G6 exists? The SPA needs its own path (for example `/b/pay/:token`) so it doesn't collide with the server route behind one origin.
+2. **Pay link target:** **decided 2026-12-30**: keep WhatsApp links on the server page `/pay/{token}` for now; switch only after the frontend pay screen is live. Was: keep WhatsApp links on the server HTML `/pay/{token}`, or switch `pay_link` to the SPA route now that G6 exists? The SPA needs its own path (for example `/b/pay/:token`) so it doesn't collide with the server route behind one origin.
 3. **Inbound image `media_url`:** `app/gateway.py` stores Baileys' `imageMessage.url`. (Inferred) That is WhatsApp's encrypted CDN URL, which browsers can't render. No image message exists in the dev DB to confirm. If it can't be rendered, the UI shows "Photo (open on phone)" until the backend downloads and decrypts media through Evolution.
-4. **Dashboard definitions:** which statuses count as revenue? Built (G8) as `confirmed` COD + `paid` + `shipped` + `delivered`, with "today" from IST midnight. Is COD `confirmed` revenue before delivery?
-5. **Pending handoffs vs takeovers:** should manual takeovers count as "needs reply"? This depends on G12's `paused_reason`.
-6. **Staff powers:** staff can cancel orders and delete products today. Is that intended?
-7. **Password reset** for sellers: by email (needs SMTP beyond Mailpit) or admin-only?
+4. **Dashboard definitions:** **decided 2026-12-30**: keep as built (COD counts from `confirmed`). Was: which statuses count as revenue? Built (G8) as `confirmed` COD + `paid` + `shipped` + `delivered`, with "today" from IST midnight. Is COD `confirmed` revenue before delivery?
+5. **Pending handoffs vs takeovers:** **decided 2026-12-30**: bot handoffs only. A staff takeover means someone is already on it, so it is left out of `pending_handoffs` and `needs_reply=true`.
+6. **Staff powers:** **decided 2026-12-30**: yes, keep it; staff may cancel orders and delete products. Was: staff can cancel orders and delete products today. Is that intended?
+7. **Password reset** for sellers: **decided 2026-12-30**: no email. The owner resets staff passwords in the app; the operator resets owner passwords with the admin command (G17).
 8. **Buyer scope:** **decided 2026-12-29**: read-only with full detail (items, address, location, tracking) at every seller; no buyer cancel.
-9. **Product images for the seed:** which https image host for demo products (the seed shouldn't depend on random external URLs)?
-10. **Deployment origin:** will production serve the SPA and the API on one domain (proxy, no CORS), or separately (G2 CORS option)?
+9. **Product images for the seed:** which https image host for demo products (the seed shouldn't depend on random external URLs)? Now that uploads exist (G14), the seed could also ship a few small images in the repo and store them like uploads.
+10. **Deployment origin:** **decided 2026-12-30**: one domain. The proxy serves the frontend and routes `/api`, `/pay` and `/media` to the app; no CORS (G2). Was: will production serve the SPA and the API on one domain (proxy, no CORS), or separately (G2 CORS option)?
 11. **PWA offline:** what should be cached offline (the app shell only is assumed)? Push notifications for new orders or handoffs are not in scope; there is no backend for them.

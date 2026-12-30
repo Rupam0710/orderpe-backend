@@ -137,3 +137,37 @@ def test_login_throttle_forgets_expired_and_successful_emails(client, make_tenan
     client.post("/api/auth/login", json={"email": "o@example.com", "password": PASSWORD})
     client.post("/api/auth/login", json={"email": "ghost@example.com", "password": PASSWORD})
     assert "o@example.com" not in auth._fails and list(auth._fails["ghost@example.com"]) and len(auth._fails) == 1
+
+
+NEW = "brand-new-password-1"
+
+
+def test_owner_resets_staff_password(client, make_tenant):
+    _, h = make_tenant()
+    sid = client.post("/api/tenant/staff", json={"email": "ravi@example.com", "password": PASSWORD}, headers=h).json()["id"]
+    sh = {"Authorization": "Bearer " + client.post("/api/auth/login", json={"email": "ravi@example.com", "password": PASSWORD}).json()["token"]}
+    assert client.put(f"/api/tenant/staff/{sid}/password", json={"password": "short"}, headers=h).status_code == 422
+    assert client.put(f"/api/tenant/staff/{sid}/password", json={"password": NEW}, headers=sh).status_code == 403  # staff can't
+    assert client.put(f"/api/tenant/staff/{sid}/password", json={"password": NEW}, headers=h).status_code == 204
+    assert client.get("/api/auth/me", headers=sh).status_code == 401  # signed out everywhere
+    assert client.post("/api/auth/login", json={"email": "ravi@example.com", "password": NEW}).status_code == 200
+    assert client.get("/api/auth/me", headers=h).status_code == 200  # the owner's own session is untouched
+
+
+def test_owner_cannot_reset_own_password_without_current(client, make_tenant):
+    _, h = make_tenant()
+    me = client.get("/api/auth/me", headers=h).json()
+    r = client.put(f"/api/tenant/staff/{me['id']}/password", json={"password": NEW}, headers=h)
+    assert r.status_code == 400
+
+
+def test_admin_resets_password(db, client, make_tenant, monkeypatch, capsys):
+    _, h = make_tenant(owner_email="asha@example.com")
+    monkeypatch.setenv("ADMIN_OWNER_PASSWORD", NEW)
+    assert admin.main(["reset-password", "--email", "Asha@Example.com"]) == 0
+    assert client.get("/api/auth/me", headers=h).status_code == 401
+    assert client.post("/api/auth/login", json={"email": "asha@example.com", "password": NEW}).status_code == 200
+    assert admin.main(["reset-password", "--email", "nobody@example.com"]) == 2
+    monkeypatch.setenv("ADMIN_OWNER_PASSWORD", "short")
+    assert admin.main(["reset-password", "--email", "asha@example.com"]) == 2
+    assert client.post("/api/auth/login", json={"email": "asha@example.com", "password": NEW}).status_code == 200
