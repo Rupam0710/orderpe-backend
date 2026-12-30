@@ -33,6 +33,9 @@ BUYER_NOTICES = {
 }
 
 
+MAX_TOTAL_PAISE = 2_000_000_000  # orders.total_paise is int4 (max 2,147,483,647)
+
+
 @dataclass
 class Line:
     product: Product
@@ -54,6 +57,8 @@ def create_order(db: DB, tenant: Tenant, contact: Contact, lines: list[Line], *,
         raise ValueError("cash on delivery is not enabled for this tenant")
     if not lines or any(not 1 <= ln.quantity <= 20 for ln in lines):
         raise ValueError("an order needs 1 to 20 of each item")
+    if sum(ln.product.price_paise * ln.quantity for ln in lines) > MAX_TOTAL_PAISE:
+        raise ValueError("order total is too large")
     number = db.execute(update(Tenant).where(Tenant.id == tenant.id).values(order_seq=Tenant.order_seq + 1).returning(Tenant.order_seq)).scalar_one()
     order = Order(tenant_id=tenant.id, number=number, contact_id=contact.id, status="confirmed" if payment_method == "cod" else "awaiting_payment",
                   payment_method=payment_method, total_paise=sum(ln.product.price_paise * ln.quantity for ln in lines),

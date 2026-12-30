@@ -70,9 +70,9 @@ def test_code_is_single_use(client, demo):
     assert r.status_code == 400 and r.json()["detail"] == {"reason": "expired"}
 
 
-def test_five_wrong_tries_kill_the_code(client, demo):
+def test_three_wrong_tries_kill_the_code(client, demo):
     client.post("/api/buyer/otp/request", json={"phone": BUYER})
-    for left in (4, 3, 2, 1, 0):
+    for left in (2, 1, 0):
         r = client.post("/api/buyer/otp/verify", json={"phone": BUYER, "code": "123456"})
         assert r.status_code == 400 and r.json()["detail"] == {"reason": "invalid_code", "attempts_left": left}
     assert client.post("/api/buyer/otp/verify", json={"phone": BUYER, "code": "000000"}).json()["detail"] == {"reason": "expired"}
@@ -125,7 +125,7 @@ def shops(db, make_tenant, connect):
     """Two sellers; the buyer has orders at both, and someone else has one at the first."""
     out = []
     for name, vpa, phone in (("Asha Kurtis", "asha@okicici", "+919800000001"), ("Ravi Spices", "ravi@okaxis", None)):
-        tenant, h = make_tenant(name, vpa=vpa)
+        tenant, h = make_tenant(name, vpa=vpa, owner_email=f"owner@{vpa.split('@')[0]}.demo")  # the demo code is for demo sellers
         if phone:
             connect(tenant, phone=phone)
         tenant = db.get(Tenant, tenant.id)
@@ -207,3 +207,23 @@ def test_history_survives_prune(db, shops):
     prune(db)
     assert list(db.scalars(select(OrderStatusHistory.status).where(OrderStatusHistory.order_id == o.id).order_by(OrderStatusHistory.id))) == [
         "awaiting_payment", "payment_claimed", "paid", "shipped"]
+
+
+def test_ten_wrong_codes_a_day_lock_the_phone(client, db, demo):
+    for _ in range(4):
+        age_codes(db, timedelta(minutes=1))  # past the 30 s resend wait
+        client.post("/api/buyer/otp/request", json={"phone": BUYER})
+        for _ in range(3):
+            client.post("/api/buyer/otp/verify", json={"phone": BUYER, "code": "123456"})
+    age_codes(db, timedelta(minutes=1))
+    r = client.post("/api/buyer/otp/request", json={"phone": BUYER})
+    assert r.status_code == 429 and int(r.headers["Retry-After"]) > 3600
+
+
+def test_demo_code_never_signs_in_a_real_sellers_buyer(client, db, make_tenant, demo):
+    real, _ = make_tenant("Real Shop", vpa="real@okicici")  # owner email is not *.demo
+    db.add(Contact(tenant_id=real.id, phone=BUYER, name="Priya", opt_in="unknown", bot_state={}))
+    db.commit()
+    r = client.post("/api/buyer/otp/request", json={"phone": BUYER})
+    assert r.status_code == 503 and r.json()["detail"] == {"reason": "otp_unavailable"}  # falls back to the real sender
+    assert client.post("/api/buyer/otp/request", json={"phone": "+919811110009"}).status_code == 202  # unknown phone: demo code

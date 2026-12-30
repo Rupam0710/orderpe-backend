@@ -12,7 +12,7 @@ class Settings:
     """Read once at import. Tests set env vars before importing app."""
 
     def __init__(self) -> None:
-        self.database_url = _env("DATABASE_URL", "postgresql+psycopg://app:app@localhost:5433/app")
+        self.database_url = _env("DATABASE_URL", "postgresql+psycopg://orderpe@localhost:5433/app")  # set the password in DATABASE_URL
         self.public_url = _env("APP_PUBLIC_URL", "http://localhost:8000").rstrip("/")
         self.internal_url = _env("APP_INTERNAL_URL", "http://localhost:8000").rstrip("/")
         self.secret_key = _env("SECRET_KEY")

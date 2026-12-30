@@ -54,16 +54,24 @@ def give_up(ev: Event, code: int) -> bool:
 
 
 def deliver_due(db: DB, http: httpx.Client, batch: int = 50) -> int:
-    """POST pending events to n8n strictly in creation order, retrying any non-2xx until accepted.
-    Stops at the first event that is not due or fails, unless it is given up on (see give_up):
-    then it is marked failed and later events go ahead. Returns how many were delivered."""
-    if not db.scalar(text("SELECT pg_try_advisory_xact_lock(:k)"), {"k": DELIVERY_LOCK}):
-        return 0  # another worker is delivering
-    rows = db.scalars(select(Event).where(Event.status == "pending").order_by(Event.seq).limit(batch)).all()
-    delivered = 0
-    for ev in rows:
-        if ev.next_attempt_at > now():
+    """POST pending events to n8n, in creation order within each tenant, retrying any non-2xx until accepted.
+    One event per transaction: a crash never re-sends events n8n already took. An event that is not due or
+    fails holds back only its own tenant's later events (given-up ones are marked failed and the tenant moves
+    on, see give_up); if n8n itself is unreachable the run stops. Returns how many were delivered."""
+    delivered, held = 0, set()
+    for _ in range(batch):
+        if not db.scalar(text("SELECT pg_try_advisory_xact_lock(:k)"), {"k": DELIVERY_LOCK}):
+            break  # another worker is delivering
+        stmt = select(Event).where(Event.status == "pending")
+        if held:
+            stmt = stmt.where(Event.tenant_id.not_in(held))
+        ev = db.scalars(stmt.order_by(Event.seq).limit(1)).first()
+        if ev is None:
             break
+        if ev.next_attempt_at > now():
+            held.add(ev.tenant_id)
+            db.rollback()  # releases the lock
+            continue
         body = json.dumps(ev.payload, separators=(",", ":"), default=str).encode()
         try:
             code = http.post(settings.n8n_events_url, content=body, headers={"Content-Type": "application/json", "X-Signature": sign(body), "X-Event-Id": ev.id}).status_code
@@ -79,10 +87,14 @@ def deliver_due(db: DB, http: httpx.Client, batch: int = 50) -> int:
             if give_up(ev, code):
                 ev.status = "failed"
                 log.error("giving up on event %s (%s) after %s attempts: HTTP %s", ev.id, ev.type, ev.attempts, code)
-                continue
-            ev.next_attempt_at = now() + min(timedelta(seconds=5 * 2 ** min(ev.attempts, 20)), MAX_BACKOFF)
-            break
-    db.commit()
+            else:
+                ev.next_attempt_at = now() + min(timedelta(seconds=5 * 2 ** min(ev.attempts, 20)), MAX_BACKOFF)
+                held.add(ev.tenant_id)
+                if code in TRANSIENT:
+                    db.commit()
+                    break  # n8n is down for everyone: don't try every tenant's next event
+        db.commit()
+    db.rollback()  # end the transaction a break left open, releasing the lock
     return delivered
 
 
@@ -96,6 +108,8 @@ def prune(db: DB) -> dict:
     out = {"sessions": purge_sessions(db), "buyer": purge_buyer(db)}
     out["events"] = db.execute(delete(Event).where(Event.status == "delivered", Event.delivered_at < now() - timedelta(days=settings.event_retention_days))).rowcount
     if settings.message_retention_days > 0:
+        # failed events are kept for a manual re-send, but no longer than the chats they copy
+        out["events"] += db.execute(delete(Event).where(Event.status == "failed", Event.created_at < now() - timedelta(days=settings.message_retention_days))).rowcount
         out["messages"] = db.execute(delete(Message).where(Message.created_at < now() - timedelta(days=settings.message_retention_days))).rowcount
     db.commit()
     return out

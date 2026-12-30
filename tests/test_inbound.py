@@ -96,3 +96,21 @@ def test_flooding_buyer_is_capped_per_hour_but_stop_still_works(client, db, make
     assert db.scalar(select(func.count()).select_from(Event).where(Event.type == "message.received")) == FLOOD_PER_HOUR
     post_webhook(client, ch, inbound_payload(text="STOP", msg_id="FSTOP"))
     assert db.scalar(select(Contact)).opt_in == "out"
+
+
+def test_stale_or_replayed_message_is_kept_but_inert(client, db, make_tenant, connect):
+    from app.security import now
+
+    tenant, _ = make_tenant()
+    ch = connect(tenant)
+    payload = inbound_payload(text="PAID")
+    payload["data"]["messageTimestamp"] = int(now().timestamp()) - 2 * 24 * 3600  # history sync, two days old
+    assert post_webhook(client, ch, payload).status_code == 200
+    msg = db.scalar(select(Message))
+    assert msg.text == "PAID" and msg.bot_result["skipped"] == "stale"
+    assert db.scalar(select(Contact)).last_inbound_at is None  # no 24 h window opened
+    assert count(db, Event, Event.type == "message.received") == 0
+    payload = inbound_payload(text="Hi", msg_id="IN2")
+    payload["data"]["messageTimestamp"] = int(now().timestamp())
+    post_webhook(client, ch, payload)
+    assert count(db, Event, Event.type == "message.received") == 1  # live messages unchanged

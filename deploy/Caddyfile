@@ -6,6 +6,7 @@
 	request_body {
 		max_size 1MB
 	}
+	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
 	@public path /pay/* /api/* /media/* /healthz
 	handle @public {
 		reverse_proxy app:8000

@@ -21,12 +21,14 @@ docker compose up -d --build
 | n8n | http://localhost:5690 | Workflows |
 | Postgres | localhost:5433 | Databases: app, evolution, n8n, app_test |
 
-**Upgrading an existing stack** (volume created before Evolution and n8n had their own Postgres roles): add `EVOLUTION_DB_PASSWORD` and `N8N_DB_PASSWORD` to `.env` (32+ random characters each), then run once:
+**Database roles.** `POSTGRES_PASSWORD` belongs to the superuser `app`, which only admin commands use. The app connects as `orderpe` (password `APP_DB_PASSWORD`), which owns the `app` database and nothing else. Evolution and n8n have their own roles. Tests use `orderpe_test`, which owns only `app_test`.
+
+**Upgrading an existing stack** (volume created before these roles existed): add `APP_DB_PASSWORD`, `EVOLUTION_DB_PASSWORD` and `N8N_DB_PASSWORD` to `.env` (32+ random characters each, for example `openssl rand -hex 24`), then run once:
 
 ```bash
 docker compose up -d postgres
-docker compose exec postgres sh /docker-entrypoint-initdb.d/20-roles.sh   # idempotent; hands their tables to the new roles
-docker compose up -d
+docker compose exec -T postgres sh -s < deploy/postgres-roles.sh   # idempotent; creates the roles and hands each database's tables to its role
+docker compose up -d --build
 ```
 
 A fresh volume runs that script automatically.
@@ -57,8 +59,8 @@ The seller then logs in at `/docs`: call `POST /api/auth/login`, click **Authori
 
 ### Checks
 
-- Unit and API tests (need Postgres from compose): `uv sync && uv run pytest`
-- End-to-end through the real n8n: `uv run python scripts/smoke_order.py`. This plays an order chat and a HELP handoff through webhook → app → n8n → bot. There is no real phone, so WhatsApp sends show as failed; that is expected.
+- Unit and API tests (need Postgres from compose, with the roles above): `uv sync && uv run pytest`. They connect as `orderpe_test` to `app_test` and drop its schema, never the `app` database.
+- End-to-end through the real n8n: `DATABASE_URL=postgresql+psycopg://orderpe:<APP_DB_PASSWORD>@localhost:5433/app uv run python scripts/smoke_order.py`. This plays an order chat and a HELP handoff through webhook → app → n8n → bot. There is no real phone, so WhatsApp sends show as failed; that is expected.
 
 ## How a message flows
 
@@ -143,13 +145,13 @@ stateDiagram-v2
 
 ### Event delivery and failed events
 
-The app sends events to n8n one at a time, in order (one deliverer at a time, even with several workers). n8n answers only after the workflow has run, so a failed bot step or email is retried instead of lost. When n8n doesn't accept an event, the app retries it with a growing delay and holds back the events after it:
+The app sends events to n8n one at a time, in order per seller (one deliverer at a time, even with several workers). n8n answers only after the workflow has run, so a failed bot step or email is retried instead of lost. When n8n doesn't accept an event, the app retries it with a growing delay and holds back that seller's later events; other sellers' events keep flowing:
 - **n8n unreachable, restarting or its workflow unpublished** (no connection, 404, 502, 503, 504): retried for up to 24 hours, so an outage doesn't drop buyer replies.
-- **The workflow ran and failed** (500, for example a bad signature, a bot step error, or the SMTP server refusing a handoff email) or any other refusal: after 10 attempts (about 85 minutes) the event is marked `failed` so one bad event can't hold up every seller. While it retries, **events for every seller wait behind it**, so a broken SMTP credential delays all bot replies by up to 85 minutes per handoff. Watch for `pending` events with `attempts > 0`.
+- **The workflow ran and failed** (500, for example a bad signature, a bot step error, or the SMTP server refusing a handoff email) or any other refusal: after 10 attempts (about 85 minutes) the event is marked `failed` so one bad event can't hold up every seller. While it retries, **that seller's later events wait behind it**, so a broken SMTP credential delays that seller's bot replies by up to 85 minutes per handoff. Watch for `pending` events with `attempts > 0`.
 
-The app logs each event it gives up on at error level. Delivered events are deleted after 30 days (`EVENT_RETENTION_DAYS`); failed ones are kept for re-sending.
+The app logs each event it gives up on at error level. Delivered events are deleted after 30 days (`EVENT_RETENTION_DAYS`); failed ones are kept for re-sending until they pass the chat retention (180 days), since they carry message text.
 
-Privacy housekeeping runs hourly: chat messages older than 180 days are deleted (`MESSAGE_RETENTION_DAYS`, 0 = keep forever; orders are kept), and an owner can erase one buyer on request with `DELETE /api/contacts/{id}`.
+Privacy housekeeping runs hourly: chat messages older than 180 days are deleted (`MESSAGE_RETENTION_DAYS`, 0 = keep forever; orders are kept), and an owner can erase one buyer on request with `DELETE /api/contacts/{id}`. Erasing covers the app database only: Evolution keeps its own copy of chats, and Mailpit keeps handoff emails until you clear them. n8n stores only failed runs, and deletes them after 72 hours.
 
 ```mermaid
 stateDiagram-v2
@@ -242,8 +244,8 @@ sequenceDiagram
     Note over App,DB: same move as replying PAID in WhatsApp: adds payment_claimed to the timeline
 ```
 
-- **No real code sender yet.** Only the demo code works: set `BUYER_DEMO_OTP=000000` in `.env`, then `docker compose up -d app`. It works for any phone and sends nothing. Without it, sign-in answers 503 `otp_unavailable`. `APP_ENV=production` refuses to start with it set, and it must never be on any stack with real buyers: anyone could read their orders and addresses.
-- **Limits, per phone:** one code per 30 s, 5 per hour; 5 wrong tries kill a code; each code works once and lasts 5 minutes. The demo code obeys them too. To clear them in dev: `docker compose exec -T postgres psql -U app app -c "delete from buyer_otps"`.
+- **No real code sender yet.** Only the demo code works: set `BUYER_DEMO_OTP=000000` in `.env`, then `docker compose up -d app`. It sends nothing, and works only for phones that no real seller knows: if any seller whose owner email doesn't end in `.demo` has that phone as a contact, the request answers 503 as if no code existed. Without it, sign-in answers 503 `otp_unavailable`. `APP_ENV=production` refuses to start with it set, and it must never be on any stack with real buyers: anyone could read their orders and addresses.
+- **Limits, per phone:** one code per 30 s, 5 per hour; 3 wrong tries kill a code, and 10 wrong tries in 24 hours block new codes (429); each code works once and lasts 5 minutes. The demo code obeys them too. To clear them in dev: `docker compose exec -T postgres psql -U app app -c "delete from buyer_otps"`.
 - **Buyer and seller tokens are separate:** each gets 401 on the other's routes. In `/docs`, **Authorize** holds one token for the whole page, so with a buyer token use the **buyer** section (`/api/buyer/orders`, not the seller `/api/orders`).
 - **Timeline:** read from `order_status_history`, written on every status change (the events outbox is pruned, so it can't serve as history). Orders created before this table existed show two steps: placed and current.
 - **Erased buyers:** when a seller erases a buyer, that seller's orders disappear from the buyer's list; other sellers' orders stay.
@@ -255,7 +257,7 @@ Try it: run the demo seed, set `BUYER_DEMO_OTP`, open `/docs`, request and verif
 
 Run once per provider and note the result here.
 
-1. Expose the app and Evolution over https (for example `cloudflared tunnel --url http://localhost:8100` and the same for 8180). Set `APP_PUBLIC_URL` and `EVOLUTION_PUBLIC_URL` to the tunnel URLs, then run `docker compose up -d`. A tunnel straight at port 8100 also publishes `/svc` (one key for every tenant), `/webhooks` and `/docs`: fine for a short test, but for a pilot put `deploy/Caddyfile` in front (only `/pay/*` and `/api/*` get through) and set `APP_ENV=production`, which refuses to start with `GATEWAY_FAKE=1`, an http `APP_PUBLIC_URL`, placeholder or short secrets, or a database password under 16 characters, and turns off `/docs`. To change the app's own database password on an existing volume: `docker compose exec postgres psql -U app -c "ALTER ROLE app PASSWORD '<new>'"`, put the same value in `POSTGRES_PASSWORD`, then `docker compose up -d`. The app still connects as the Postgres superuser; only Evolution and n8n have their own limited roles.
+1. Expose the app and Evolution over https (for example `cloudflared tunnel --url http://localhost:8100` and the same for 8180). Set `APP_PUBLIC_URL` and `EVOLUTION_PUBLIC_URL` to the tunnel URLs, then run `docker compose up -d`. Requests that arrive through a proxy or tunnel (any `X-Forwarded-For`, `Forwarded`, `X-Real-IP` or `CF-Connecting-IP` header) get 404 on `/svc`, `/webhooks` and `/docs`, so a tunnel at port 8100 serves only `/api`, `/pay` and `/media`; Evolution and n8n still reach those paths over the Docker network. For a pilot, put `deploy/Caddyfile` in front anyway (it adds HTTPS, HSTS and the same path filter) and set `APP_ENV=production`, which refuses to start with `GATEWAY_FAKE=1`, an http `APP_PUBLIC_URL`, placeholder or short secrets, or a database password under 16 characters, and turns off `/docs`. To change a database password on an existing volume, put the new value in `.env` and run `docker compose exec -T postgres psql -U app -v pw="<new>" <<< "ALTER ROLE orderpe PASSWORD :'pw'"` (or `ROLE app` for `POSTGRES_PASSWORD`), then `docker compose up -d`.
 2. Create a tenant, log in, add product K12 (`POST /api/products`).
 3. **Unofficial:** `POST /api/channel/connect {"provider":"unofficial","accept_ban_risk":true}`, then scan the returned QR (a data URL; open it in a browser) from WhatsApp → Linked devices.
    **Official:** Evolution 2.3.8 stores the Meta token in a 255-char column, but long-lived tokens are longer (connect fails with Prisma `P2000`). Once per fresh database: `docker compose exec postgres psql -U app evolution -c 'ALTER TABLE evolution_api."Instance" ALTER COLUMN token TYPE varchar(1024);'`, then `docker compose restart evolution`.
@@ -275,8 +277,10 @@ Run once per provider and note the result here.
 |---|---|---|
 | Evolution API | `v2.3.8` | **Known vulnerable:** it ships Baileys 7.0.0-rc.9 (CVE-2026-48063, spoofed incoming messages; Trivy also reports 17 critical). The fix is 2.4.0 (Baileys 7.2.0, released 2026-12-29), which **requires licence activation** (see below), so upgrading is a business decision. Until then, the bot can be fooled into claiming payment for a buyer, so staff must check the bank before marking an order paid |
 | n8n | `3.7.5` | 3.7.6 exists but fixes none of the 9 HIGH findings |
-| Postgres | `17-alpine` | Trivy flags gosu (Go stdlib CVE-2025-68121); gosu only runs at container start to drop privileges. Re-pull when docker-library rebuilds it |
+| Postgres | `17-alpine` | Trivy flags gosu (Go stdlib CVE-2025-68121) and busybox; gosu only runs at container start to drop privileges. Re-pull when docker-library rebuilds it (a re-pull on 2026-12-30 found no newer build) |
 | Mailpit | `v1.35.1` | Dev only; v1.27 had 3 critical findings |
+
+Every image in `docker-compose.yml` is pinned by tag and digest, so a re-pull can't swap the image silently. To upgrade, `docker pull <image>:<tag>`, then copy the new digest from `docker inspect --format '{{index .RepoDigests 0}}' <image>:<tag>`.
 
 The app image runs `apt-get upgrade` at build time and runs as a non-root user: rebuild it (`docker compose build --pull app`) to pick up OS fixes.
 

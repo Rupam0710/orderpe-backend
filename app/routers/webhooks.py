@@ -17,6 +17,7 @@ from app.security import now
 log = logging.getLogger("webhooks")
 router = APIRouter(prefix="/webhooks", tags=["webhooks"], include_in_schema=False)
 
+STALE = timedelta(hours=24)  # older inbound messages are history (offline or history sync), not a live chat
 FLOOD_PER_HOUR = 100  # inbound messages per buyer; beyond this they are dropped, not stored or sent to n8n
 STOP_REPLY = "Done. You won't get offers or payment reminders from us. You'll still get updates on orders you place."
 
@@ -37,7 +38,7 @@ def set_channel_status(db: DB, channel: Channel, status: str, phone: str | None 
 @router.post("/evolution/{channel_id}/{secret}")
 def evolution(channel_id: int, secret: str, body: dict = Body(...), db: DB = Depends(get_db)) -> dict:
     channel = db.get(Channel, channel_id)
-    if channel is None or not hmac.compare_digest(secret, channel.webhook_secret):
+    if channel is None or not hmac.compare_digest(secret.encode(), channel.webhook_secret.encode()):  # bytes: a non-ASCII str would raise
         raise HTTPException(401, "Bad channel secret")
     event, data = (body.get("event") or "").lower().replace("_", "."), body.get("data") or {}
 
@@ -75,6 +76,14 @@ def inbound(db: DB, channel: Channel, data: dict) -> None:
         store_message(db, tenant_id=tenant_id, contact_id=contact_id, direction="out", type=m["type"], text=m["text"], media_url=m["media_url"], location=m["location"], provider_msg_id=m["provider_msg_id"], category="service", status="sent")
         return
 
+    ts = data.get("messageTimestamp")  # seconds; Evolution 2.3.8 forwards history ("append") upserts too
+    if isinstance(ts, (int, float)) and now().timestamp() - ts > STALE.total_seconds():
+        # Old or replayed (Baileys CVE-2026-48063 lets a crafted history sync spoof messages): keep it in the
+        # thread, but it must not run the bot, emit events or reopen the 24 h reply window.
+        contact_id = db.execute(upsert.on_conflict_do_update(index_elements=["tenant_id", "phone"], set_={"phone": upsert.excluded.phone}).returning(Contact.id)).scalar()
+        store_message(db, tenant_id=tenant_id, contact_id=contact_id, direction="in", type=m["type"], text=m["text"], media_url=m["media_url"], location=m["location"],
+                      provider_msg_id=m["provider_msg_id"], status="received", bot_result={"skipped": "stale", "replies": [], "actions": [], "sent": 0})
+        return
     set_ = {"last_inbound_at": now()} | ({"name": m["name"]} if m["name"] else {})
     upsert = upsert.values(last_inbound_at=now())
     contact_id = db.execute(upsert.on_conflict_do_update(index_elements=["tenant_id", "phone"], set_=set_).returning(Contact.id)).scalar()

@@ -137,3 +137,35 @@ def test_events_from_one_transaction_go_out_in_emit_order(db, make_tenant):
     seen = []
     http = httpx.Client(transport=httpx.MockTransport(lambda r: seen.append(json.loads(r.content)["data"]["i"]) or httpx.Response(200)))
     assert deliver_due(db, http) == 20 and seen == list(range(20))
+
+
+def test_one_tenants_failing_event_does_not_hold_up_another(db, make_tenant):
+    a, _ = make_tenant("Asha Kurtis")
+    b, _ = make_tenant("Bina Jewels", vpa="bina@ybl")
+    emit(db, a.id, "message.received", {"i": 0})
+    emit(db, a.id, "message.received", {"i": 1})
+    emit(db, b.id, "message.received", {"i": 2})
+    db.commit()
+    seen = []
+    http = httpx.Client(transport=httpx.MockTransport(lambda r: seen.append(json.loads(r.content)["data"]["i"]) or httpx.Response(500 if json.loads(r.content)["tenant_id"] == a.id else 200)))
+    assert deliver_due(db, http) == 1
+    assert seen == [0, 2]  # A's second event waits behind its first; B's goes out
+
+
+def test_each_delivery_is_committed_on_its_own(db, make_tenant):
+    tenant, _ = make_tenant()
+    for i in range(2):
+        emit(db, tenant.id, "message.received", {"i": i})
+    db.commit()
+
+    def crash_on_second(r):
+        if json.loads(r.content)["data"]["i"] == 1:
+            raise RuntimeError("worker died")
+        return httpx.Response(200)
+
+    import pytest
+
+    with pytest.raises(RuntimeError):
+        deliver_due(db, httpx.Client(transport=httpx.MockTransport(crash_on_second)))
+    db.rollback()
+    assert [e.status for e in db.scalars(select(Event).order_by(Event.seq))] == ["delivered", "pending"]  # the first is not sent again

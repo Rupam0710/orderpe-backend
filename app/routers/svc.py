@@ -5,10 +5,10 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session as DB
 
-from app.catalog import image_link, product_out, tenant_phone, visible_products
+from app.catalog import product_out, tenant_phone, visible_products
 from app.db import get_db
 from app.messaging import SendRefused, send_message
-from app.models import Channel, Contact, Product, Tenant
+from app.models import Channel, Contact, Tenant
 from app.routers.contacts import contact_out, message_out, pause
 from app.security import now, owned, service_key
 
@@ -148,8 +148,7 @@ def run_one(db: DB, tenant: Tenant, contact: Contact, msg: Message) -> list[str]
         Message.contact_id == contact.id, Message.direction == "in", Message.bot_result.is_not(None),
         Message.bot_result["skipped"].as_string().is_(None),  # paused/STOP messages weren't bot turns
         Message.created_at > now() - timedelta(hours=24)))
-    products = [{"code": p.code, "name": p.name, "price_paise": p.price_paise, "options": p.options, "description": p.description, "image_url": image_link(p.image_url), "sold_out": p.sold_out}
-                for p in db.scalars(select(Product).where(Product.tenant_id == tenant.id, Product.hidden.is_(False)).order_by(Product.id))]
+    products = [product_out(p, None) for p in visible_products(db, tenant.id)]
     ctx = {"products": products, "cod_allowed": tenant.cod_allowed, "turns_today": turns, "daily_cap": tenant.bot_daily_cap, "awaiting_order": awaiting}
 
     new_state, replies, actions = step(state, {"type": msg.type, "text": msg.text, "location": msg.location}, ctx)

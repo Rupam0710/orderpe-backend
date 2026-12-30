@@ -1,0 +1,2 @@
+# Test-only Fernet key in tests/conftest.py (fake, never used outside pytest).
+5f855375049d5204a673c7ffabb8aa9152d17ee2:tests/conftest.py:generic-api-key:6

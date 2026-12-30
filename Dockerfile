@@ -13,4 +13,6 @@ ENV PATH="/srv/.venv/bin:$PATH" PYTHONDONTWRITEBYTECODE=1
 USER app
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
     CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=4)"]
-CMD ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+# --forwarded-allow-ips: trust X-Forwarded-For (the login throttle keys on the client). The port is only reachable
+# from localhost and the compose network, i.e. through the proxy or tunnel, which set that header themselves.
+CMD ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --forwarded-allow-ips '*'"]

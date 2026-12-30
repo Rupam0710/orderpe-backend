@@ -136,7 +136,8 @@ def test_login_throttle_forgets_expired_and_successful_emails(client, make_tenan
     monkeypatch.setattr(auth, "FAIL_WINDOW", -1)  # every failure is now expired
     client.post("/api/auth/login", json={"email": "o@example.com", "password": PASSWORD})
     client.post("/api/auth/login", json={"email": "ghost@example.com", "password": PASSWORD})
-    assert "o@example.com" not in auth._fails and list(auth._fails["ghost@example.com"]) and len(auth._fails) == 1
+    assert "o@example.com" not in auth._fails and list(auth._fails["ghost@example.com"])
+    assert set(auth._fails) == {"ghost@example.com", ("ghost@example.com", "testclient")}
 
 
 NEW = "brand-new-password-1"
@@ -171,3 +172,22 @@ def test_admin_resets_password(db, client, make_tenant, monkeypatch, capsys):
     monkeypatch.setenv("ADMIN_OWNER_PASSWORD", "short")
     assert admin.main(["reset-password", "--email", "asha@example.com"]) == 2
     assert client.post("/api/auth/login", json={"email": "asha@example.com", "password": NEW}).status_code == 200
+
+
+def test_lockout_is_per_client_with_a_per_email_ceiling(client, make_tenant, monkeypatch):
+    from app.routers import auth
+
+    make_tenant(owner_email="o@example.com")
+    attacker, seller = {"X-Forwarded-For": "203.0.113.9"}, {"X-Forwarded-For": "198.51.100.7"}
+    for _ in range(10):
+        client.post("/api/auth/login", json={"email": "o@example.com", "password": "nope-nope-nope"}, headers=attacker)
+    assert client.post("/api/auth/login", json={"email": "o@example.com", "password": PASSWORD}, headers=attacker).status_code == 429
+    # TestClient has no proxy in front, so XFF isn't trusted here and both share "testclient": prove the key instead
+    assert len(auth._fails[("o@example.com", "testclient")]) == 10 and len(auth._fails["o@example.com"]) == 10
+    monkeypatch.setattr(auth, "_fails", {"o@example.com": auth._fails["o@example.com"]})  # same email, a different client
+    assert client.post("/api/auth/login", json={"email": "o@example.com", "password": PASSWORD}, headers=seller).status_code == 200
+    monkeypatch.setattr(auth, "MAX_FAILS_PER_EMAIL", 3)
+    for _ in range(3):
+        client.post("/api/auth/login", json={"email": "o@example.com", "password": "nope-nope-nope"})
+    auth._fails.pop(("o@example.com", "testclient"))
+    assert client.post("/api/auth/login", json={"email": "o@example.com", "password": PASSWORD}).status_code == 429  # ceiling

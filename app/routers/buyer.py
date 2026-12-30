@@ -13,13 +13,14 @@ from sqlalchemy.orm import Session as DB
 
 from app.config import settings
 from app.db import get_db
-from app.models import BuyerOtp, BuyerSession, Channel, Contact, Order, OrderLine, OrderStatusHistory, Tenant
+from app.models import BuyerOtp, BuyerSession, Channel, Contact, Order, OrderLine, OrderStatusHistory, Tenant, User
 from app.routers.pay import pay_link_live
 from app.security import _bearer, current_buyer, end_buyer_session, new_buyer_session, now, sha256
 
 router = APIRouter(prefix="/api/buyer", tags=["buyer"])
 
-CODE_TTL, RESEND, WINDOW, PER_WINDOW, MAX_TRIES = timedelta(minutes=5), timedelta(seconds=30), timedelta(hours=1), 5, 5
+CODE_TTL, RESEND, WINDOW, PER_WINDOW, MAX_TRIES = timedelta(minutes=5), timedelta(seconds=30), timedelta(hours=1), 5, 3
+MAX_WRONG_PER_DAY = 10  # wrong codes per phone per 24 h, across codes: caps guessing at 10 in a million a day
 
 
 def normalise_phone(raw: str) -> str:
@@ -47,6 +48,19 @@ def send_otp(phone: str, code: str) -> None:
     raise HTTPException(503, {"reason": "otp_unavailable"})
 
 
+def demo_code_for(db: DB, phone: str) -> str | None:
+    """BUYER_DEMO_OTP, but only for a phone no real seller knows (demo sellers' owners log in as *.demo).
+    Else anyone could read a real buyer's orders with the demo code on a stack that also serves real sellers."""
+    if not settings.buyer_demo_otp:
+        return None
+    real = select(Contact.id).join(User, (User.tenant_id == Contact.tenant_id) & (User.role == "owner")).where(Contact.phone == phone, ~User.email.like("%.demo"))
+    return None if db.scalar(select(real.exists())) else settings.buyer_demo_otp
+
+
+def wrong_today(db: DB, phone: str, t) -> int:
+    return db.scalar(select(func.coalesce(func.sum(BuyerOtp.attempts), 0)).where(BuyerOtp.phone == phone, BuyerOtp.created_at > t - timedelta(days=1)))
+
+
 def retry_in(delta: timedelta) -> HTTPException:
     secs = int(delta.total_seconds()) + 1
     return HTTPException(429, {"reason": "rate_limited", "retry_after": secs}, headers={"Retry-After": str(secs)})
@@ -67,8 +81,11 @@ def request_code(body: OtpRequestIn, db: DB = Depends(get_db)) -> dict:
         raise retry_in(RESEND - (t - recent[0]))
     if len(recent) >= PER_WINDOW:
         raise retry_in(WINDOW - (t - recent[PER_WINDOW - 1]))  # until the oldest counted request ages out
-    code = settings.buyer_demo_otp or f"{secrets.randbelow(10**6):06d}"
-    if not settings.buyer_demo_otp:
+    if wrong_today(db, phone, t) >= MAX_WRONG_PER_DAY:
+        raise retry_in(timedelta(days=1))
+    demo = demo_code_for(db, phone)
+    code = demo or f"{secrets.randbelow(10**6):06d}"
+    if not demo:
         send_otp(phone, code)  # before storing: a code that never left the app must not count or be guessable
     db.execute(update(BuyerOtp).where(BuyerOtp.phone == phone, BuyerOtp.consumed_at.is_(None)).values(consumed_at=t))  # newest code only
     db.add(BuyerOtp(phone=phone, code_hash=code_hash(phone, code), expires_at=t + CODE_TTL, attempts=0, created_at=t))

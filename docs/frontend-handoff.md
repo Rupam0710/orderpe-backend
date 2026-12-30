@@ -27,7 +27,7 @@ This is the one file a frontend session needs to build the OrderPe web app (sell
 | Lifetime | **14 days sliding**: every authenticated request resets `last_used_at`. A token unused for more than 14 days returns 401. |
 | Revocation | Logout deletes the session. Removing a staff user deletes their sessions (FK `ON DELETE CASCADE`), so they are logged out at once. Changing the password (`POST /api/auth/password`) signs out every other session of that user. Expired sessions are deleted hourly. |
 | Cookies / CSRF | None. Bearer header only, so there is no CSRF handling. |
-| Login rate limit | **10 failed logins per email in 15 minutes**, then 429 `"Too many failed logins. Try again later."` with a `Retry-After` header (seconds) until the oldest failure ages out; a successful login clears the count (G16, done). Per email, not per IP. In-process memory: each app worker counts separately. Login timing doesn't reveal whether an email exists (a dummy hash is burned). |
+| Login rate limit | **10 failed logins per email from one client in 15 minutes, and 100 per email from all clients**, then 429 `"Too many failed logins. Try again later."` with a `Retry-After` header (seconds) until the oldest failure ages out; a successful login clears both counts (G16, done). The client is the address in `X-Forwarded-For` set by the proxy, so one attacker can't lock the owner out from another device. In-process memory: each app worker counts separately. Login timing doesn't reveal whether an email exists (a dummy hash is burned). |
 
 **Client storage (inferred recommendation):** keep the seller token in `localStorage` under `orderpe.seller.token` so the PWA survives reloads. Keep the buyer token under a separate key (`orderpe.buyer.token`). Never send one where the other belongs. Use a strict CSP, because `localStorage` is readable by any injected script.
 
@@ -559,6 +559,7 @@ Provider: `official` (Cloud API, templates possible outside the 24 h window) and
 | `outside_window` | The buyer's last message was over 24 h ago, and there's no official template | "The buyer last wrote over 24 h ago. WhatsApp only allows a reply after they message again." |
 | `not_opted_in` | Marketing send to a non-opted-in buyer (not reachable from the UI today) | n/a |
 | `gateway_error` | Gateway/WhatsApp failed (stored as a failed message) | "Couldn't send. Try again." |
+| `erased` | The buyer's data was erased (privacy request); there is no number to message | "This buyer's data was erased, so they can't be messaged." |
 
 ### 3.8 Settings and staff user
 
@@ -683,13 +684,13 @@ Built from the OpenSpec change `openspec/changes/add-buyer-auth`; shapes below w
 | Method | Path | Body | 2xx | Errors |
 |---|---|---|---|---|
 | POST | `/api/buyer/otp/request` | `{"phone": "98111 10001"}` | 202 `{"phone": "+919811110001", "expires_in": 300, "resend_after": 30}`. **Same answer whether or not the phone has orders** (no enumeration) | 422 `{field:"phone"}`; 429 `{"detail": {"reason": "rate_limited", "retry_after": 27}}` + `Retry-After` header; 503 `{"detail": {"reason": "otp_unavailable"}}` when no sender is configured (show "Sign-in isn't available yet") |
-| POST | `/api/buyer/otp/verify` | `{"phone": "+919811110001", "code": "123456"}` | 200 `{"token": "<opaque>", "phone": "+919811110001"}`. Keep `phone` from here for the header: there is no `/api/buyer/me` | 400 `{"detail": {"reason": "invalid_code", "attempts_left": 2}}`; 400 `{"detail": {"reason": "expired"}}` (expired, already used, dead after 5 wrong tries, or never requested) → "Request a new code". An older code after a newer request counts as `invalid_code`: only the newest code is checked |
+| POST | `/api/buyer/otp/verify` | `{"phone": "+919811110001", "code": "123456"}` | 200 `{"token": "<opaque>", "phone": "+919811110001"}`. Keep `phone` from here for the header: there is no `/api/buyer/me` | 400 `{"detail": {"reason": "invalid_code", "attempts_left": 2}}`; 400 `{"detail": {"reason": "expired"}}` (expired, already used, dead after 3 wrong tries, or never requested) → "Request a new code". An older code after a newer request counts as `invalid_code`: only the newest code is checked |
 | POST | `/api/buyer/logout` | none | 204 | 401 |
 
 - **Code:** 6 digits, stored hashed, 5 min TTL, single use. A new request invalidates older codes.
-- **Rate limits** (counted in the database, so every worker agrees): request 1 per 30 s and 5 per hour **per phone**; verify 5 wrong tries per code. There is no per-IP limit (behind a proxy every client shares one IP). The limits also apply to the demo code, so the frontend gets 429 after 5 sign-ins per hour on one phone; use a different seeded buyer phone when testing.
+- **Rate limits** (counted in the database, so every worker agrees): request 1 per 30 s and 5 per hour **per phone**; verify 3 wrong tries per code (`attempts_left` 2, 1, then 0); 10 wrong tries on a phone in 24 hours → request answers 429 `rate_limited` until the oldest ages out. There is no per-IP limit (behind a proxy every client shares one IP). The limits also apply to the demo code, so the frontend gets 429 after 5 sign-ins per hour on one phone; use a different seeded buyer phone when testing.
 - **401 handling:** same rule as sellers but separate: on a 401 from `/api/buyer/*`, clear `orderpe.buyer.token` and go to buyer sign-in.
-- **Dev OTP:** env `BUYER_DEMO_OTP=000000`. When set, nothing is sent and that code works for any phone, through the normal limits and expiry. With `APP_ENV=production` the app **refuses to start** while it is set. It still lets anyone read any buyer's orders and address, so never set it on a stack that holds real buyers, production or not.
+- **Dev OTP:** env `BUYER_DEMO_OTP=000000`. When set, nothing is sent and that code works, through the normal limits and expiry, for any phone that no real seller knows: if a seller whose owner email doesn't end in `.demo` has the phone as a contact, the request answers 503 `otp_unavailable`. With `APP_ENV=production` the app **refuses to start** while it is set. It still lets anyone read any buyer's orders and address, so never set it on a stack that holds real buyers, production or not.
 - **Which WhatsApp number sends the OTP: still open (Q1).** Sending sits behind one function so the choice doesn't touch the API. Until a later change (`add-buyer-otp-sender`) picks one, a stack without `BUYER_DEMO_OTP` answers 503 `otp_unavailable`. Options:
 
   | Option | Works with | Notes |
@@ -829,7 +830,7 @@ On `GET /api/orders` and the CSV: `contact_id`, `q`, `created_from` / `created_t
 | # | Gap | Evidence | Change |
 |---|---|---|---|
 | G15 | **Done.** Inputs longer than their DB columns caused a 500 instead of a 422. Now: settings `name` (1–200, trimmed), `payee_name` (1–100, trimmed), `vpa` (≤100), product options (≤100 each), reply `text` (≤4096), staff `email` (≤254). Live recheck: 250-char name → 422 | Exercised: `PATCH /api/tenant/settings {"name": <250 chars>}` returned 500. From column types (not exercised): `OrderLine.option` is `String(100)`, but product options have no length limit, so an order with a >100-char option fails when the bot creates it. `Tenant.name` is 200, `payee_name` 100, `vpa` 100 (the regex allows more). `ReplyIn.text` has no max (svc uses 4096) | `Field(max_length=…)` on `SettingsIn.name` (200), `payee_name` (100), `vpa` (100), each option (100), `ReplyIn.text` (4096). Also reject empty `name` |
-| G16 | **Done.** No login throttling; now 10 failures per email per 15 min → 429 with `Retry-After` (§1). Per-IP limiting was left out: behind a proxy every client shares one IP | `app/routers/auth.py` | Move the counter to the DB or Redis before running several workers |
+| G16 | **Done.** No login throttling; now 10 failures per email and client per 15 min, and 100 per email overall → 429 with `Retry-After` (§1). The client comes from the proxy's `X-Forwarded-For` | `app/routers/auth.py` | Move the counter to the DB or Redis before running several workers |
 | G17 | **Done.** `POST /api/auth/password {current_password, new_password}` → 204, revoking other sessions (§2.2). Forgotten password (Q7 decided: no email): the owner resets a staff password with `PUT /api/tenant/staff/{id}/password` (§2.3); a forgotten owner password is reset by the operator with `python -m app.admin reset-password --email …` (password from `ADMIN_OWNER_PASSWORD` or a prompt). Both sign the user out everywhere. The login throttle is in the app's memory, so a locked-out user still waits up to 15 min | `app/routers/tenant.py`, `app/admin.py` | Email or WhatsApp self-service reset only if Q7 is reopened |
 | G18 | **Done.** `ban_risk_notice` was only returned when status is `none`; now on every Channel, `null` for official | `channel_out()` | Always include it while `provider != "official"`, or the UI hardcodes the copy |
 | G19 | **Done.** No `updated_at` on Order output; now added | The column exists; `order_out()` omits it | Add it to `order_out()` |
@@ -862,7 +863,7 @@ docker compose up -d --build      # rebuild after pulling backend changes
 - Run `docker compose exec app python scripts/seed_demo.py` (add `--reset` to re-seed). Logins: `owner@asha.demo`, `staff@asha.demo`, `owner@ravi.demo`, all with password `orderpe-demo-1` (or `DEMO_PASSWORD`). Details in G3.
 - These are already seeded on the current dev stack.
 - Optional: `GATEWAY_FAKE=1` in `.env` so replies and status notices succeed without a phone (G7).
-- For buyer screens: `BUYER_DEMO_OTP=000000` in `.env`, then `docker compose up -d app`. Sign in as the demo buyer `+919811110001` with code `000000` (G4). Off by default; without it sign-in answers 503. The limits still apply: after 5 sign-ins in an hour on one phone, use another seeded buyer phone. Orders placed before this change show a two-step timeline (placed, current); `seed_demo.py --reset` gives full timelines.
+- For buyer screens: `BUYER_DEMO_OTP=000000` in `.env`, then `docker compose up -d app`. Sign in as the demo buyer `+919811110001` with code `000000` (G4). Off by default; without it sign-in answers 503. The limits still apply: after 5 sign-ins in an hour on one phone, use another seeded buyer phone. The demo code refuses (503) a phone that a non-`.demo` seller also has, for example sellers left by an old `smoke_order.py` run. Orders placed before this change show a two-step timeline (placed, current); `seed_demo.py --reset` gives full timelines.
 - A real seller: `docker compose exec -e ADMIN_OWNER_PASSWORD='<10+ chars>' app python -m app.admin create-tenant --name "…" --vpa name@bank --owner-email …`
 
 **Trigger a bot conversation without a phone**
@@ -882,7 +883,7 @@ curl -s -X POST http://localhost:8100/webhooks/evolution/<channel_id>/<webhook_s
 
 - The buyer's messages, the bot's replies and the resulting order appear in the Chats and Orders screens.
 - Without a real phone, the bot's replies are stored as `failed`, because the gateway can't deliver them, unless `GATEWAY_FAKE=1` (G7).
-- `DATABASE_URL=postgresql+psycopg://app:<POSTGRES_PASSWORD>@localhost:5433/app uv run python scripts/smoke_order.py` (from the host) plays a full order plus a HELP handoff the same way.
+- `DATABASE_URL=postgresql+psycopg://orderpe:<APP_DB_PASSWORD>@localhost:5433/app uv run python scripts/smoke_order.py` (from the host) plays a full order plus a HELP handoff the same way.
 
 **With a real phone:** connect by QR (WhatsApp connect screen). From another phone, open a product's `order_link` and follow the bot. Pay links need `APP_PUBLIC_URL` to be reachable from the phone (for example through a `cloudflared` tunnel, per the README pilot checklist).
 

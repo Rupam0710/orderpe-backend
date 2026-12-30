@@ -147,3 +147,18 @@ def test_list_last_message_needs_reply_filter_and_lapsed_reason(client, db, make
     r = client.get("/api/contacts?needs_reply=false", headers=h)
     assert sorted(c["name"] for c in r.json()) == ["Lapsed", "Quiet", "Taken"] and r.headers["x-total-count"] == "3"
     assert client.get("/api/dashboard", headers=h).json()["pending_handoffs"] == 1
+
+
+def test_prune_drops_failed_events_after_the_chat_retention(db, make_tenant, monkeypatch):
+    from app.config import settings
+    from app.events import emit, prune
+    from app.models import Event
+
+    tenant, _ = make_tenant()
+    for age in (200, 10):
+        ev = emit(db, tenant.id, "message.received", {"contact_id": 1})
+        ev.status, ev.created_at = "failed", now() - timedelta(days=age)
+    db.commit()
+    monkeypatch.setattr(settings, "message_retention_days", 180)
+    assert prune(db)["events"] == 1
+    assert db.scalar(select(func.count()).select_from(Event)) == 1  # the recent failure stays for a manual re-send

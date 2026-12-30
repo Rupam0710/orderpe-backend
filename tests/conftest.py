@@ -3,8 +3,9 @@ import tempfile
 
 # Must be set before app modules import settings.
 # Always the test database, even if DATABASE_URL is exported: the session fixture drops its schema.
-os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL", "postgresql+psycopg://app:app@localhost:5433/app_test")
-os.environ["SECRET_KEY"] = "8Wl1oTzHk5Y3vQ6q0iGmJbXfR2sUeN9pDcAaKwLtEyM="
+# orderpe_test owns only app_test (deploy/postgres-roles.sh); its password is local-only and grants nothing else.
+os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL", "postgresql+psycopg://orderpe_test:orderpe_test@localhost:5433/app_test")
+os.environ["SECRET_KEY"] = "8Wl1oTzHk5Y3vQ6q0iGmJbXfR2sUeN9pDcAaKwLtEyM="  # gitleaks:allow (test-only key)
 os.environ["SERVICE_API_KEY"] = "test-service-key"
 os.environ["EVENTS_HMAC_SECRET"] = "test-hmac"
 os.environ["N8N_EVENTS_URL"] = "http://n8n.test/webhook/events"

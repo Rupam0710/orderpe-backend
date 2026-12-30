@@ -1,23 +1,26 @@
 #!/bin/sh
-# Evolution and n8n get their own non-superuser roles, each owning only its own database, so a compromised
-# gateway or workflow engine can't read the app's data. Idempotent.
+# The app, Evolution and n8n each get a non-superuser role owning only its own database, so a compromised
+# app, gateway or workflow engine can't read the others' data or take over the cluster. Idempotent.
+# orderpe_test owns only the throwaway test database; its password is local-only (TEST_DATABASE_URL in tests/conftest.py).
 # Fresh volume: runs automatically from docker-entrypoint-initdb.d.
 # Existing volume: docker compose up -d postgres && docker compose exec postgres sh /docker-entrypoint-initdb.d/20-roles.sh
 set -eu
-: "${EVOLUTION_DB_PASSWORD:?set it in .env}" "${N8N_DB_PASSWORD:?set it in .env}"
+: "${APP_DB_PASSWORD:?set it in .env}" "${EVOLUTION_DB_PASSWORD:?set it in .env}" "${N8N_DB_PASSWORD:?set it in .env}"
 PSQL="psql -v ON_ERROR_STOP=1 -q --username $POSTGRES_USER"
 
-for svc in evolution n8n; do
-  case $svc in evolution) pw=$EVOLUTION_DB_PASSWORD ;; n8n) pw=$N8N_DB_PASSWORD ;; esac
-  $PSQL -d postgres -v role="$svc" -v pw="$pw" <<'SQL'
+for pair in "orderpe:${POSTGRES_DB:-app}" orderpe_test:app_test evolution:evolution n8n:n8n; do
+  role=${pair%%:*} db=${pair#*:}
+  case $role in orderpe) pw=$APP_DB_PASSWORD ;; orderpe_test) pw=${APP_TEST_DB_PASSWORD:-orderpe_test} ;;
+                evolution) pw=$EVOLUTION_DB_PASSWORD ;; n8n) pw=$N8N_DB_PASSWORD ;; esac
+  $PSQL -d postgres -v role="$role" -v db="$db" -v pw="$pw" <<'SQL'
 SELECT format('CREATE ROLE %I LOGIN', :'role') WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = :'role') \gexec
 ALTER ROLE :"role" WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD :'pw';
-SELECT format('CREATE DATABASE %I', :'role') WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = :'role') \gexec
-ALTER DATABASE :"role" OWNER TO :"role";
-REVOKE CONNECT ON DATABASE :"role" FROM PUBLIC;
+SELECT format('CREATE DATABASE %I', :'db') WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = :'db') \gexec
+ALTER DATABASE :"db" OWNER TO :"role";
+REVOKE CONNECT ON DATABASE :"db" FROM PUBLIC;
 SQL
   # Hand over what the service already created while it ran as the superuser (existing volumes).
-  $PSQL -d "$svc" -v role="$svc" <<'SQL'
+  $PSQL -d "$db" -v role="$role" <<'SQL'
 SELECT set_config('roles.target', :'role', false) AS target \gset
 DO $$
 DECLARE
@@ -48,9 +51,4 @@ BEGIN
   END LOOP;
 END $$;
 SQL
-done
-
-# Only the app's own superuser reaches the app databases.
-for db in "${POSTGRES_DB:-app}" app_test; do
-  $PSQL -d postgres -c "REVOKE CONNECT ON DATABASE \"$db\" FROM PUBLIC" 2>/dev/null || true
 done

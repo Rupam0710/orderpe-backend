@@ -26,14 +26,14 @@ The system SHALL accept `POST /api/buyer/otp/request {phone}`, normalise the pho
 - **THEN** the answer is 503 `{reason: "otp_unavailable"}` and nothing is stored
 
 ### Requirement: Buyer verifies the code
-The system SHALL accept `POST /api/buyer/otp/verify {phone, code}` against the newest unconsumed, unexpired code for that phone. A correct code SHALL be consumed and return 200 `{token, phone}`. A wrong code SHALL return 400 `{reason: "invalid_code", attempts_left}`, and after 5 wrong tries the code SHALL stop working. An expired or consumed code SHALL return 400 `{reason: "expired"}`.
+The system SHALL accept `POST /api/buyer/otp/verify {phone, code}` against the newest unconsumed, unexpired code for that phone. A correct code SHALL be consumed and return 200 `{token, phone}`. A wrong code SHALL return 400 `{reason: "invalid_code", attempts_left}`, and after 3 wrong tries the code SHALL stop working. After 10 wrong tries on one phone within 24 hours, code requests for that phone SHALL return 429 `rate_limited`. An expired or consumed code SHALL return 400 `{reason: "expired"}`.
 
 #### Scenario: Code reused
 - **WHEN** a buyer verifies a code that already signed them in
 - **THEN** the answer is 400 `expired`
 
-#### Scenario: Five wrong tries
-- **WHEN** a buyer sends 5 wrong codes and then the right one
+#### Scenario: Three wrong tries
+- **WHEN** a buyer sends 3 wrong codes and then the right one
 - **THEN** the right one is refused with 400 `expired`
 
 ### Requirement: Buyer sessions are separate from seller sessions

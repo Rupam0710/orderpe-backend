@@ -115,7 +115,7 @@ def purge_buyer(db: DB) -> int:
 
 
 def service_key(creds: HTTPAuthorizationCredentials | None = Depends(_bearer)) -> None:
-    if not settings.service_api_key or creds is None or not hmac.compare_digest(creds.credentials, settings.service_api_key):
+    if not settings.service_api_key or creds is None or not hmac.compare_digest(creds.credentials.encode(), settings.service_api_key.encode()):
         raise HTTPException(401, "Invalid service key")
 
 
