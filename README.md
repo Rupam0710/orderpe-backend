@@ -3,8 +3,8 @@
 A multi-tenant backend that turns Instagram/WhatsApp chats into logged orders paid to the seller's own UPI ID. It is API-first; the seller UI comes later (`add-seller-dashboard`).
 
 - Spec and plan: `openspec/changes/add-order-bot-foundation/`
-- Buyer sign-in and orders: `openspec/changes/add-buyer-auth/`; the frontend contract is `docs/frontend-handoff.md`
-- Product image upload, staff and admin password reset, chat-list pause reason and last message: `openspec/changes/add-seller-tools/`
+- Buyer sign-in and orders: `openspec/specs/buyer-access/` (archived change `openspec/changes/archive/2026-12-30-add-buyer-auth/`); the frontend contract is `docs/frontend-handoff.md`
+- Product image upload, staff and admin password reset, chat-list pause reason and last message: `openspec/specs/chat-list/`, `product-images/`, `seller-passwords/` (archived change `openspec/changes/archive/2026-12-30-add-seller-tools/`)
 - Roadmap: `plans/whatsapp-business-app/002_product-build/roadmap.md`
 
 ## Run locally
