@@ -27,6 +27,7 @@ class Settings:
         self.buyer_demo_otp = _env("BUYER_DEMO_OTP", "")  # dev/demo only: this code signs any buyer phone in, and nothing is sent
         if self.buyer_demo_otp and not (len(self.buyer_demo_otp) == 6 and self.buyer_demo_otp.isdigit()):
             raise RuntimeError("BUYER_DEMO_OTP must be 6 digits")
+        self.buyer_otp_instance = _env("BUYER_OTP_INSTANCE", "")  # Evolution instance on the operator's own WhatsApp number that sends buyer codes; empty = 503
         self.message_retention_days = int(_env("MESSAGE_RETENTION_DAYS", "180"))  # privacy policy: chats kept 180 days; 0 = forever
         self.event_retention_days = int(_env("EVENT_RETENTION_DAYS", "30"))  # delivered outbox rows
         self.media_dir = _env("MEDIA_DIR", "media")  # uploaded product images, served at /media

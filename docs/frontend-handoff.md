@@ -587,7 +587,7 @@ Every screen has four states: **loading** (Nova `SkeletonLoader` in the final la
 | **Account** (owner and staff) | `POST /api/auth/password`; `POST /api/auth/logout` | current password, new password (≥10), confirm (client-side match) | n/a | 403 inline on current password; 422 inline on new password | Toast "Password changed. Other devices were signed out." The current token stays valid |
 | **Staff** (owner) | `GET/POST /api/tenant/staff`, `DELETE /api/tenant/staff/{id}`, `PUT /api/tenant/staff/{id}/password` ("Reset password" per staff row; not on the owner's row) | email, role; add form (email, password ≥10); reset dialog (new password ≥10, confirm) | Only the owner listed: "Add staff to share the work." | 409 "Email already in use"; 422 password; 400 owner | Toast; after a reset: "Password reset. They have been signed out; share the new password with them." |
 
-### Buyer (sign-in and orders: §2.9 and §6 G4–G5; sign-in needs `BUYER_DEMO_OTP` until a real OTP sender exists)
+### Buyer (sign-in and orders: §2.9 and §6 G4–G5; codes come from the operator's WhatsApp number, or `BUYER_DEMO_OTP` in dev)
 
 | Screen | Endpoints | Fields shown | Empty | Error specifics | Success |
 |---|---|---|---|---|---|
@@ -673,7 +673,7 @@ What it creates:
 - The n8n reminder cron will remind the two unpaid Asha orders once they pass the 6 h delay. Without `GATEWAY_FAKE=1`, that adds a `failed` outbound message to those threads.
 - At the end it prints each seller's bot webhook path (`/webhooks/evolution/<channel_id>/<secret>`) for triggering conversations (§7).
 
-#### G4. Buyer auth (WhatsApp OTP): **Done** (`app/routers/buyer.py`), demo code only
+#### G4. Buyer auth (WhatsApp OTP): **Done** (`app/routers/buyer.py`), interim sender on the operator's number
 
 Built from the OpenSpec change `openspec/changes/add-buyer-auth`; shapes below were checked against the running stack. Buyers have no account: a session is tied to a phone number, and their orders are the per-seller `contacts` rows with that phone.
 
@@ -690,12 +690,12 @@ Built from the OpenSpec change `openspec/changes/add-buyer-auth`; shapes below w
 - **Code:** 6 digits, stored hashed, 5 min TTL, single use. A new request invalidates older codes.
 - **Rate limits** (counted in the database, so every worker agrees): request 1 per 30 s and 5 per hour **per phone**; verify 3 wrong tries per code (`attempts_left` 2, 1, then 0); 10 wrong tries on a phone in 24 hours → request answers 429 `rate_limited` until the oldest ages out. There is no per-IP limit (behind a proxy every client shares one IP). The limits also apply to the demo code, so the frontend gets 429 after 5 sign-ins per hour on one phone; use a different seeded buyer phone when testing.
 - **401 handling:** same rule as sellers but separate: on a 401 from `/api/buyer/*`, clear `orderpe.buyer.token` and go to buyer sign-in.
-- **Dev OTP:** env `BUYER_DEMO_OTP=000000`. When set, nothing is sent and that code works, through the normal limits and expiry, for any phone that no real seller knows: if a seller whose owner email doesn't end in `.demo` has the phone as a contact, the request answers 503 `otp_unavailable`. With `APP_ENV=production` the app **refuses to start** while it is set. It still lets anyone read any buyer's orders and address, so never set it on a stack that holds real buyers, production or not.
-- **Which WhatsApp number sends the OTP: still open (Q1).** Sending sits behind one function so the choice doesn't touch the API. Until a later change (`add-buyer-otp-sender`) picks one, a stack without `BUYER_DEMO_OTP` answers 503 `otp_unavailable`. Options:
+- **Dev OTP:** env `BUYER_DEMO_OTP=000000`. When set, nothing is sent and that code works, through the normal limits and expiry, for any phone that no real seller knows. If a seller whose owner email doesn't end in `.demo` has the phone as a contact, a real code is sent instead (or 503 `otp_unavailable` without a sender). With `APP_ENV=production` the app **refuses to start** while it is set. It still lets anyone read any buyer's orders and address, so never set it on a stack that holds real buyers, production or not.
+- **Sender, interim (Q1, 2026-12-30):** codes are sent as plain WhatsApp text from the operator's own number, an Evolution instance named in `BUYER_OTP_INSTANCE`, never from a seller's channel. Only phones some seller knows get a message, but the answer is 202 either way. A failed send also gets 202: the buyer taps Resend after 30 s. Over 200 sends in an hour, every request answers 503 `otp_unavailable`, as does a stack with neither `BUYER_OTP_INSTANCE` nor `BUYER_DEMO_OTP`. UI copy for a missing code: "Didn't get it? Check the number, wait 30 s and resend." The API doesn't change when the sender does. Options for the permanent sender:
 
   | Option | Works with | Notes |
   |---|---|---|
-  | a. Platform-owned **official** number + an approved Meta *authentication* template | Any buyer | Proper route. Needs a Meta business setup, a new "platform channel" config, and a new `authentication` message category |
+  | a. Platform-owned **official** number + an approved Meta *authentication* template | Any buyer | Proper route; the interim uses the same idea on an unofficial number. Needs a Meta business setup, a new "platform channel" config, and a new `authentication` message category |
   | b. **Reverse OTP**: the buyer taps `wa.me/<platform number>?text=LOGIN 123456`, and the inbound message proves they own the phone | Official or unofficial | No template needed, and the buyer opens the window. Still needs a platform number and a webhook route |
   | c. Send through the seller's channel the buyer last ordered from | Only inside that seller's 24 h window | Often fails; leaks the platform flow into seller chats. Not recommended |
 
@@ -863,7 +863,7 @@ docker compose up -d --build      # rebuild after pulling backend changes
 - Run `docker compose exec app python scripts/seed_demo.py` (add `--reset` to re-seed). Logins: `owner@asha.demo`, `staff@asha.demo`, `owner@ravi.demo`, all with password `orderpe-demo-1` (or `DEMO_PASSWORD`). Details in G3.
 - These are already seeded on the current dev stack.
 - Optional: `GATEWAY_FAKE=1` in `.env` so replies and status notices succeed without a phone (G7).
-- For buyer screens: `BUYER_DEMO_OTP=000000` in `.env`, then `docker compose up -d app`. Sign in as the demo buyer `+919811110001` with code `000000` (G4). Off by default; without it sign-in answers 503. The limits still apply: after 5 sign-ins in an hour on one phone, use another seeded buyer phone. The demo code refuses (503) a phone that a non-`.demo` seller also has, for example sellers left by an old `smoke_order.py` run. Orders placed before this change show a two-step timeline (placed, current); `seed_demo.py --reset` gives full timelines.
+- For buyer screens: `BUYER_DEMO_OTP=000000` in `.env`, then `docker compose up -d app`. Sign in as the demo buyer `+919811110001` with code `000000` (G4). Off by default; without it (and without `BUYER_OTP_INSTANCE`) sign-in answers 503. The limits still apply: after 5 sign-ins in an hour on one phone, use another seeded buyer phone. The demo code refuses (503) a phone that a non-`.demo` seller also has, for example sellers left by an old `smoke_order.py` run. Orders placed before this change show a two-step timeline (placed, current); `seed_demo.py --reset` gives full timelines.
 - A real seller: `docker compose exec -e ADMIN_OWNER_PASSWORD='<10+ chars>' app python -m app.admin create-tenant --name "…" --vpa name@bank --owner-email …`
 
 **Trigger a bot conversation without a phone**
@@ -944,7 +944,7 @@ These use only the Nova components named in the brief. Props are not specified h
 
 ## 9. Open questions
 
-1. **OTP sender** (G4): still open. A platform official number with an authentication template, reverse OTP, or something else? Who owns the Meta setup? Deferred to a later change (`add-buyer-otp-sender`); until then only `BUYER_DEMO_OTP` works.
+1. **OTP sender** (G4): **interim decided 2026-12-30**: the operator's own unofficial number (`BUYER_OTP_INSTANCE`). Still open for the long run: a platform official number with an authentication template, reverse OTP, or something else? Who owns the Meta setup? Was: deferred to a later change (`add-buyer-otp-sender`); until then only `BUYER_DEMO_OTP` works.
 2. **Pay link target:** **decided 2026-12-30**: keep WhatsApp links on the server page `/pay/{token}` for now; switch only after the frontend pay screen is live. Was: keep WhatsApp links on the server HTML `/pay/{token}`, or switch `pay_link` to the SPA route now that G6 exists? The SPA needs its own path (for example `/b/pay/:token`) so it doesn't collide with the server route behind one origin.
 3. **Inbound image `media_url`:** `app/gateway.py` stores Baileys' `imageMessage.url`. (Inferred) That is WhatsApp's encrypted CDN URL, which browsers can't render. No image message exists in the dev DB to confirm. If it can't be rendered, the UI shows "Photo (open on phone)" until the backend downloads and decrypts media through Evolution.
 4. **Dashboard definitions:** **decided 2026-12-30**: keep as built (COD counts from `confirmed`). Was: which statuses count as revenue? Built (G8) as `confirmed` COD + `paid` + `shipped` + `delivered`, with "today" from IST midnight. Is COD `confirmed` revenue before delivery?

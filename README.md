@@ -229,7 +229,7 @@ sequenceDiagram
 
     Buyer->>App: POST /api/buyer/otp/request (phone)
     App->>DB: check per-phone limits, store the code hashed
-    Note over App: demo: the code is BUYER_DEMO_OTP and nothing is sent<br/>no demo code and no sender: 503 otp_unavailable
+    Note over App: demo: the code is BUYER_DEMO_OTP and nothing is sent<br/>else sent from your number (BUYER_OTP_INSTANCE) if a seller knows the phone<br/>no demo code and no sender: 503 otp_unavailable
     App-->>Buyer: 202 (same answer for any phone)
     Buyer->>App: POST /api/buyer/otp/verify (phone, code)
     App->>DB: newest code only, 5 tries, single use, then create a buyer session
@@ -244,7 +244,8 @@ sequenceDiagram
     Note over App,DB: same move as replying PAID in WhatsApp: adds payment_claimed to the timeline
 ```
 
-- **No real code sender yet.** Only the demo code works: set `BUYER_DEMO_OTP=000000` in `.env`, then `docker compose up -d app`. It sends nothing, and works only for phones that no real seller knows: if any seller whose owner email doesn't end in `.demo` has that phone as a contact, the request answers 503 as if no code existed. Without it, sign-in answers 503 `otp_unavailable`. `APP_ENV=production` refuses to start with it set, and it must never be on any stack with real buyers: anyone could read their orders and addresses.
+- **Real codes** are sent over WhatsApp from **your own number**, never a seller's: whoever owns the sending number can read the code, and a buyer session sees orders at every seller. **Turning on real codes:** in the Evolution manager (http://localhost:8180/manager) create an instance named for example `orderpe-otp`, with no webhook, and scan its QR with a spare WhatsApp number you own (never a seller's). Then set `BUYER_OTP_INSTANCE=orderpe-otp` in `.env` and run `docker compose up -d app`. Codes go only to phones that some seller has as a contact; any other phone gets the same 202, but no message. A failed send also answers 202 and is logged at error level, with the code masked. At most 200 codes are sent per hour across all phones; past that, every request answers 503. The code is never stored in any seller's chat. Risk: an unofficial number messaging strangers can be banned by WhatsApp. Moving to an official number with a Meta authentication template is still open (Q1).
+- **Demo code:** set `BUYER_DEMO_OTP=000000` in `.env`, then `docker compose up -d app`. It sends nothing, and works only for phones that no real seller knows: if any seller whose owner email doesn't end in `.demo` has that phone as a contact, the request falls back to a real code. With neither set, sign-in answers 503 `otp_unavailable`. `APP_ENV=production` refuses to start with it set, and it must never be on any stack with real buyers: anyone could read their orders and addresses.
 - **Limits, per phone:** one code per 30 s, 5 per hour; 3 wrong tries kill a code, and 10 wrong tries in 24 hours block new codes (429); each code works once and lasts 5 minutes. The demo code obeys them too. To clear them in dev: `docker compose exec -T postgres psql -U app app -c "delete from buyer_otps"`.
 - **Buyer and seller tokens are separate:** each gets 401 on the other's routes. In `/docs`, **Authorize** holds one token for the whole page, so with a buyer token use the **buyer** section (`/api/buyer/orders`, not the seller `/api/orders`).
 - **Timeline:** read from `order_status_history`, written on every status change (the events outbox is pruned, so it can't serve as history). Orders created before this table existed show two steps: placed and current.

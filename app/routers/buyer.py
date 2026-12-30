@@ -1,8 +1,11 @@
 """Buyer API: sign in with a code sent to the phone, then read-only access to that phone's orders at every seller."""
 
 import hmac
+import logging
 import re
 import secrets
+import time
+from collections import deque
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -13,14 +16,18 @@ from sqlalchemy.orm import Session as DB
 
 from app.config import settings
 from app.db import get_db
+from app.gateway import GatewayError, gateway
 from app.models import BuyerOtp, BuyerSession, Channel, Contact, Order, OrderLine, OrderStatusHistory, Tenant, User
 from app.routers.pay import pay_link_live
 from app.security import _bearer, current_buyer, end_buyer_session, new_buyer_session, now, sha256
 
 router = APIRouter(prefix="/api/buyer", tags=["buyer"])
+log = logging.getLogger("buyer")
 
 CODE_TTL, RESEND, WINDOW, PER_WINDOW, MAX_TRIES = timedelta(minutes=5), timedelta(seconds=30), timedelta(hours=1), 5, 3
 MAX_WRONG_PER_DAY = 10  # wrong codes per phone per 24 h, across codes: caps guessing at 10 in a million a day
+SENDS_PER_HOUR = 200  # all phones together: keeps a flood of requests from getting the sending number banned
+_sends: deque[float] = deque()  # shortcut: counted in this process, so each worker has its own cap; move to the DB before running several workers
 
 
 def normalise_phone(raw: str) -> str:
@@ -42,10 +49,26 @@ def code_hash(phone: str, code: str) -> str:
     return sha256(f"{phone}:{code}")
 
 
-def send_otp(phone: str, code: str) -> None:
-    """The one place a code leaves the app.
-    shortcut: no real sender yet (handoff Q1), so only BUYER_DEMO_OTP works; add-buyer-otp-sender fills this in."""
-    raise HTTPException(503, {"reason": "otp_unavailable"})
+def send_otp(db: DB, phone: str, code: str) -> None:
+    """The one place a code leaves the app: from the operator's own number (BUYER_OTP_INSTANCE), never a seller's channel,
+    because whoever owns the sending number can read the code, and a buyer session sees orders at every seller.
+    Sends only to phones some seller knows, and answers the same whether it sent, skipped or failed, so it can't find buyers.
+    shortcut: an unofficial number messaging strangers can be banned; move to an official number with a Meta authentication template (Q1)."""
+    if not settings.buyer_otp_instance:
+        raise HTTPException(503, {"reason": "otp_unavailable"})
+    t = time.monotonic()
+    while _sends and t - _sends[0] > 3600:
+        _sends.popleft()
+    if len(_sends) >= SENDS_PER_HOUR:
+        log.error("buyer code sends hit %d in the last hour; refusing new codes", SENDS_PER_HOUR)
+        raise HTTPException(503, {"reason": "otp_unavailable"})
+    if not db.scalar(select(select(Contact.id).where(Contact.phone == phone).exists())):
+        return  # no seller knows this phone, so there are no orders to show
+    _sends.append(t)
+    try:
+        gateway.send_text(settings.buyer_otp_instance, phone, f"{code} is your OrderPe sign-in code. It expires in 5 minutes. Don't share it with anyone, not even a shop.")
+    except GatewayError as e:
+        log.error("buyer code not sent: %s", str(e).replace(code, "******"))  # the gateway's error can echo the message
 
 
 def demo_code_for(db: DB, phone: str) -> str | None:
@@ -86,7 +109,7 @@ def request_code(body: OtpRequestIn, db: DB = Depends(get_db)) -> dict:
     demo = demo_code_for(db, phone)
     code = demo or f"{secrets.randbelow(10**6):06d}"
     if not demo:
-        send_otp(phone, code)  # before storing: a code that never left the app must not count or be guessable
+        send_otp(db, phone, code)  # stored even when skipped or failed, so limits and answers match for every phone
     db.execute(update(BuyerOtp).where(BuyerOtp.phone == phone, BuyerOtp.consumed_at.is_(None)).values(consumed_at=t))  # newest code only
     db.add(BuyerOtp(phone=phone, code_hash=code_hash(phone, code), expires_at=t + CODE_TTL, attempts=0, created_at=t))
     db.commit()
