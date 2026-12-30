@@ -110,7 +110,7 @@ def test_prune_drops_idle_sessions_and_old_delivered_events_only(db, make_tenant
         ev = emit(db, tenant.id, "x", {})
         ev.status, ev.delivered_at = status, now() - timedelta(days=age)
     db.commit()
-    assert prune(db) == {"sessions": 0, "events": 1}
+    assert prune(db) == {"sessions": 0, "buyer": 0, "events": 1}
     assert db.scalar(select(func.count()).select_from(Event)) == 3
     monkeypatch.setattr(settings, "message_retention_days", 30)
     assert prune(db)["messages"] == 0

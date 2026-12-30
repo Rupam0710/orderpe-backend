@@ -66,7 +66,7 @@ class Contact(Base):
     __table_args__ = (UniqueConstraint("tenant_id", "phone"),)
     id: Mapped[int] = mapped_column(primary_key=True)
     tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), index=True)
-    phone: Mapped[str] = mapped_column(String(20))  # E.164 with +
+    phone: Mapped[str] = mapped_column(String(20), index=True)  # E.164 with +; indexed for the buyer's cross-seller lookup
     name: Mapped[str | None] = mapped_column(String(200))
     last_inbound_at: Mapped[datetime | None] = _ts()
     opt_in: Mapped[str] = mapped_column(String(8), default="unknown")  # unknown | in | out
@@ -131,6 +131,16 @@ class Order(Base):
     updated_at: Mapped[datetime] = _ts(server_default=func.now(), onupdate=func.now())
 
 
+class OrderStatusHistory(Base):
+    """Every status an order took, for the buyer's timeline. Not the events outbox: that is pruned."""
+    __tablename__ = "order_status_history"
+    __table_args__ = (Index("ix_order_status_history_order", "order_id", "id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_id: Mapped[int] = mapped_column(ForeignKey("orders.id", ondelete="CASCADE"))
+    status: Mapped[str] = mapped_column(String(20))
+    at: Mapped[datetime] = _ts()
+
+
 class OrderLine(Base):
     __tablename__ = "order_lines"
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -157,3 +167,24 @@ class Event(Base):
     next_attempt_at: Mapped[datetime] = _ts(server_default=func.now())
     created_at: Mapped[datetime] = _ts(server_default=func.now())
     delivered_at: Mapped[datetime | None] = _ts()
+
+
+class BuyerOtp(Base):
+    """Sign-in codes; the rows also count requests for the rate limits."""
+    __tablename__ = "buyer_otps"
+    __table_args__ = (Index("ix_buyer_otps_phone", "phone", "created_at"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    phone: Mapped[str] = mapped_column(String(20))
+    code_hash: Mapped[str] = mapped_column(String(64))
+    expires_at: Mapped[datetime] = _ts()
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    consumed_at: Mapped[datetime | None] = _ts()
+    created_at: Mapped[datetime] = _ts()
+
+
+class BuyerSession(Base):
+    """Buyer tokens. A separate table from seller sessions, so neither token passes the other's auth."""
+    __tablename__ = "buyer_sessions"
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    phone: Mapped[str] = mapped_column(String(20))
+    last_used_at: Mapped[datetime] = _ts()

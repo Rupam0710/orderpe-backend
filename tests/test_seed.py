@@ -3,7 +3,7 @@ from pathlib import Path
 
 from sqlalchemy import func, select
 
-from app.models import Contact, Event, Message, Order, Tenant
+from app.models import Contact, Event, Message, Order, OrderStatusHistory, Tenant
 from app.orders import TRANSITIONS
 
 spec = importlib.util.spec_from_file_location("seed_demo", Path(__file__).parents[1] / "scripts" / "seed_demo.py")
@@ -19,6 +19,9 @@ def test_seed_covers_every_status_and_logs_in(client, db):
     assert db.scalar(select(func.count()).select_from(Message).where(Message.direction == "in", Message.bot_result.is_(None))) == 0
     buyer_tenants = set(db.scalars(select(Contact.tenant_id).join(Order, Order.contact_id == Contact.id).where(Contact.phone == seed_demo.DEMO_BUYER)))
     assert len(buyer_tenants) == 2
+    for o in db.scalars(select(Order)):  # timeline starts when the order did and ends in its current status
+        hist = db.scalars(select(OrderStatusHistory).where(OrderStatusHistory.order_id == o.id).order_by(OrderStatusHistory.id)).all()
+        assert hist[0].at == o.created_at and hist[-1].status == o.status and hist[-1].at == o.updated_at, o.id
 
     for email in ("owner@asha.demo", "staff@asha.demo", "owner@ravi.demo"):
         r = client.post("/api/auth/login", json={"email": email, "password": "orderpe-demo-1"})

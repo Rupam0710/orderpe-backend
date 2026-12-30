@@ -5,7 +5,7 @@ This is the one file a frontend session needs to build the OrderPe web app (sell
 **Contract basis**
 
 - Source of truth: the backend on branch `feature/demo-seed-fake-gateway` as of 2026-12-29 (`main` at `1dacc33` plus the changes listed below), with request schemas taken from its OpenAPI (`app.openapi()`). Every `/api` route in that OpenAPI is documented in §2.
-- **Built since the first draft** (branch `feature/demo-seed-fake-gateway`, rebuilt into the running stack): G3 seed script, G6 pay JSON, G7 fake gateway, G10 paise on orders; then batch 2: G8 dashboard, G9 `X-Total-Count`, G11 shop/channel in `/me`, G12 `after_id`, G13 order filters, G15 input limits, G18 ban-risk notice, G19 `updated_at`; then money became paise only in every JSON response (rupee strings removed); then the security-review fixes: login throttling (G16), password change (G17), contact erase, paging validation, CSV export hardening, pay-link expiry, body-size cap and security headers. Those sections are marked **Done**. Order, pay and fake-gateway examples were re-captured after batch 1; the `/me` and dashboard examples come from the live seeded stack.
+- **Built since the first draft** (branch `feature/demo-seed-fake-gateway`, rebuilt into the running stack): G3 seed script, G6 pay JSON, G7 fake gateway, G10 paise on orders; then batch 2: G8 dashboard, G9 `X-Total-Count`, G11 shop/channel in `/me`, G12 `after_id`, G13 order filters, G15 input limits, G18 ban-risk notice, G19 `updated_at`; then money became paise only in every JSON response (rupee strings removed); then the security-review fixes: login throttling (G16), password change (G17), contact erase, paging validation, CSV export hardening, pay-link expiry, body-size cap and security headers; then buyer sign-in (G4) and buyer orders with a status-history timeline (G5), from the OpenSpec change `add-buyer-auth`. Those sections are marked **Done**. Order, pay and fake-gateway examples were re-captured after batch 1; the `/me` and dashboard examples come from the live seeded stack.
 - The OpenAPI declares **no response schemas**: every route returns a plain `dict`. Response shapes below come from the code and were captured by running the real app (FastAPI `TestClient`, `app_test` database, the test suite's fake WhatsApp gateway from `tests/conftest.py`). Values that come from the fake or from defaults are marked: the QR strings (`data:image/png;base64,QR`) are fake, and pay links show `http://localhost:8000` because that is the default `APP_PUBLIC_URL`. In compose, the host is whatever `.env` sets (default `http://localhost:8100`).
 - Anything not read from code is marked **(inferred)** or **(proposed)**.
 
@@ -442,6 +442,18 @@ There is no login: the 43-char pay token (the last segment of an order's `pay_li
 {"detail": "Not found"}
 ```
 
+### 2.9 Buyer: `/api/buyer` (built, G4–G5)
+
+A buyer token from `otp/verify`, sent as `Authorization: Bearer <token>`. It is a different audience from seller tokens: each gets 401 on the other's routes. Request bodies, error shapes and the BuyerOrder object are in §6 G4 and G5.
+
+| Method | Path | Auth | 2xx | Errors |
+|---|---|---|---|---|
+| POST | `/api/buyer/otp/request` | none | 202 `{phone, expires_in, resend_after}` | 422 phone; 429 `rate_limited` + `Retry-After`; 503 `otp_unavailable` |
+| POST | `/api/buyer/otp/verify` | none | 200 `{token, phone}` | 400 `invalid_code` (with `attempts_left`) or `expired`; 422 (code not 6 digits) |
+| POST | `/api/buyer/logout` | buyer | 204 | 401 |
+| GET | `/api/buyer/orders?limit&offset` | buyer | `[BuyerOrder]` newest first + `X-Total-Count`; `limit` default 50, capped at 200 | 401 |
+| GET | `/api/buyer/orders/{id}` | buyer | BuyerOrder + `timeline` | 401; 404 `"Not found"` |
+
 ---
 
 ## 3. Data models and enums (as the UI sees them)
@@ -564,13 +576,13 @@ Every screen has four states: **loading** (Nova `SkeletonLoader` in the final la
 | **Account** (owner and staff) | `POST /api/auth/password`; `POST /api/auth/logout` | current password, new password (≥10), confirm (client-side match) | n/a | 403 inline on current password; 422 inline on new password | Toast "Password changed. Other devices were signed out." The current token stays valid |
 | **Staff** (owner) | `GET/POST /api/tenant/staff`, `DELETE /api/tenant/staff/{id}` | email, role; add form (email, password ≥10) | Only the owner listed: "Add staff to share the work." | 409 "Email already in use"; 422 password; 400 owner | Toast |
 
-### Buyer (sign-in and order endpoints are new work: §6 G4–G5; Pay works today via G6)
+### Buyer (sign-in and orders: §2.9 and §6 G4–G5; sign-in needs `BUYER_DEMO_OTP` until a real OTP sender exists)
 
-| Screen | Endpoints (G4–G5 proposed; G6 built) | Fields shown | Empty | Error specifics | Success |
+| Screen | Endpoints | Fields shown | Empty | Error specifics | Success |
 |---|---|---|---|---|---|
-| **Sign in** | `POST /api/buyer/otp/request`, `POST /api/buyer/otp/verify` | Phone (+91 default), 6-digit OTP, resend timer | n/a | 429 → countdown from `retry_after`; 400 wrong/expired code with attempts left | Store the buyer token, go to My orders |
-| **My orders** | `GET /api/buyer/orders` | Per order: seller name, #number, date, items summary, total ₹, status chip, "Pay now" if awaiting payment | "No orders for +91 … yet." | 401 → sign in | n/a |
-| **Order tracking** | `GET /api/buyer/orders/{id}` | Status `Stepper` (placed → payment → shipped → delivered, or cancelled), timeline with times, tracking text, items, address, seller WhatsApp link | n/a | 404 | n/a |
+| **Sign in** | `POST /api/buyer/otp/request`, `POST /api/buyer/otp/verify` | Phone (+91 default), 6-digit OTP, resend timer | n/a | 429 → countdown from `retry_after`; 400 `invalid_code` with attempts left; 400 `expired` → "Request a new code"; 503 `otp_unavailable` → "Sign-in isn't available yet" | Store the buyer token, go to My orders |
+| **My orders** | `GET /api/buyer/orders` | Per order: seller name, #number, date, items summary, total ₹, status chip, "Pay now" only if `pay_token` is set and status is `awaiting_payment` | "No orders for +91 … yet." | 401 → sign in | n/a |
+| **Order tracking** | `GET /api/buyer/orders/{id}` | Status `Stepper` (placed → payment → shipped → delivered, or cancelled), timeline with times, tracking text, items, address, seller WhatsApp link (`seller.whatsapp`, may be null), map link from `location` | n/a | 404 | n/a |
 | **Pay** | `GET /api/pay/{token}` (public, no login), `POST /api/pay/{token}/claim` | Payee, VPA, amount ₹, "Pay with UPI app" (`upi_intent` link), QR (`qr_svg`), items, "I've paid" button | n/a | 404 "Payment link not valid"; already paid → status message instead of the pay button | "Thanks, the seller will confirm your payment." |
 
 ---
@@ -635,7 +647,7 @@ Password for every login: `DEMO_PASSWORD` (default `orderpe-demo-1`).
 What it creates:
 
 - **Products.** Asha has 12 (more than 10, so the bot's MORE paging shows), with options on most, `K5` sold out and `S1` hidden. Ravi has 4. There are no images yet (Open question 9).
-- **Orders.** Asha has 9 orders covering every status: `awaiting_payment` ×2 (one 2 days old and already reminded), `payment_claimed`, `confirmed` (COD with a location pin), `paid`, `shipped` (tracking `DTDC D1234567890`), `delivered` ×2 and `cancelled`, spread over the last 6 days. Ravi has 3. Orders are inserted oldest first, so the id-sorted list reads newest first. The status history is written as `order.created` / `order.status_changed` events with back-dated `occurred_at`, already marked `delivered` so n8n never receives them (this feeds the G5 timeline).
+- **Orders.** Asha has 9 orders covering every status: `awaiting_payment` ×2 (one 2 days old and already reminded), `payment_claimed`, `confirmed` (COD with a location pin), `paid`, `shipped` (tracking `DTDC D1234567890`), `delivered` ×2 and `cancelled`, spread over the last 6 days. Ravi has 3. Orders are inserted oldest first, so the id-sorted list reads newest first. The status history is written as `order.created` / `order.status_changed` events with back-dated `occurred_at`, already marked `delivered` so n8n never receives them. Matching back-dated `order_status_history` rows feed the G5 timeline.
 - **Chats.**
   - Priya's thread is a real bot conversation (the replies are generated by `app/bot.py`), ending in her unpaid order and pay link.
   - Neha sent a payment screenshot (`type: image`).
@@ -650,32 +662,25 @@ What it creates:
 - The n8n reminder cron will remind the two unpaid Asha orders once they pass the 6 h delay. Without `GATEWAY_FAKE=1`, that adds a `failed` outbound message to those threads.
 - At the end it prints each seller's bot webhook path (`/webhooks/evolution/<channel_id>/<secret>`) for triggering conversations (§7).
 
-#### G4. Buyer auth (WhatsApp OTP), new
+#### G4. Buyer auth (WhatsApp OTP): **Done** (`app/routers/buyer.py`), demo code only
 
-Verified: no buyer identity exists. Buyers are per-seller `contacts` rows keyed by phone.
+Built from the OpenSpec change `openspec/changes/add-buyer-auth`; shapes below were checked against the running stack. Buyers have no account: a session is tied to a phone number, and their orders are the per-seller `contacts` rows with that phone.
 
-**Audience separation.** Seller tokens are opaque rows in `sessions` → `users`. Add separate tables, so a buyer token can never pass `current_user` and a seller token can never pass `current_buyer`. That table split *is* the separate audience.
+**Audience separation.** Buyer sessions live in their own table (`buyer_sessions`, 30-day sliding expiry), checked only by `current_buyer`. A seller token gets 401 on `/api/buyer/*` and a buyer token gets 401 on seller routes. Token format is the same opaque 43-char string as sellers'.
 
-```
-buyer_otps(id, phone, code_hash, expires_at, attempts int, consumed_at, created_at, ip)
-buyer_sessions(token_hash pk, phone, last_used_at)     -- 30-day sliding TTL (proposed)
-```
-
-**Phone normalisation:** strip spaces and dashes. 10 digits → `+91` prefix. Must match `^\+\d{8,15}$`, the same form `jid_to_phone` stores.
+**Phone normalisation (server side):** spaces, dashes and brackets are stripped; exactly 10 digits get `+91`; the result must match `^\+\d{8,15}$` (the E.164 form stored in `contacts.phone`).
 
 | Method | Path | Body | 2xx | Errors |
 |---|---|---|---|---|
-| POST | `/api/buyer/otp/request` | `{"phone": "98111 10001"}` | 202 `{"phone": "+919811110001", "expires_in": 300, "resend_after": 30}`. **Same answer whether or not the phone has orders** (no enumeration) | 422 `{field:"phone"}`; 429 `{"detail": {"reason": "rate_limited", "retry_after": 27}}` + `Retry-After` header; 503 `{"detail": {"reason": "otp_unavailable"}}` if no sender is configured |
-| POST | `/api/buyer/otp/verify` | `{"phone": "+919811110001", "code": "123456"}` | 200 `{"token": "<opaque>", "phone": "+919811110001"}` | 400 `{"detail": {"reason": "invalid_code", "attempts_left": 2}}`; 400 `{"reason": "expired"}`; 429 |
+| POST | `/api/buyer/otp/request` | `{"phone": "98111 10001"}` | 202 `{"phone": "+919811110001", "expires_in": 300, "resend_after": 30}`. **Same answer whether or not the phone has orders** (no enumeration) | 422 `{field:"phone"}`; 429 `{"detail": {"reason": "rate_limited", "retry_after": 27}}` + `Retry-After` header; 503 `{"detail": {"reason": "otp_unavailable"}}` when no sender is configured (show "Sign-in isn't available yet") |
+| POST | `/api/buyer/otp/verify` | `{"phone": "+919811110001", "code": "123456"}` | 200 `{"token": "<opaque>", "phone": "+919811110001"}`. Keep `phone` from here for the header: there is no `/api/buyer/me` | 400 `{"detail": {"reason": "invalid_code", "attempts_left": 2}}`; 400 `{"detail": {"reason": "expired"}}` (expired, already used, dead after 5 wrong tries, or never requested) → "Request a new code". An older code after a newer request counts as `invalid_code`: only the newest code is checked |
 | POST | `/api/buyer/logout` | none | 204 | 401 |
-| GET | `/api/buyer/me` | none | `{"phone": "+919811110001"}` | 401 |
 
-- **Code:** 6 digits, stored as a hash, 5 min TTL, single use; a new request invalidates older codes.
-- **Rate limits** (counted in `buyer_otps`, so no Redis is needed):
-  - request: 1 per 30 s per phone, 5 per hour per phone, 20 per hour per IP;
-  - verify: 5 wrong tries per code, then the code is dead.
-- **Dev OTP:** env `BUYER_DEMO_OTP=000000`. When it is set, nothing is sent and that code is accepted for any phone. Never set it in production (log a warning at startup when it is set).
-- **Which WhatsApp number sends the OTP: an open decision.** Today every send goes through a *seller's* channel and the 24 h rule (`app/messaging.py`), so there is no platform number. Options:
+- **Code:** 6 digits, stored hashed, 5 min TTL, single use. A new request invalidates older codes.
+- **Rate limits** (counted in the database, so every worker agrees): request 1 per 30 s and 5 per hour **per phone**; verify 5 wrong tries per code. There is no per-IP limit (behind a proxy every client shares one IP). The limits also apply to the demo code, so the frontend gets 429 after 5 sign-ins per hour on one phone; use a different seeded buyer phone when testing.
+- **401 handling:** same rule as sellers but separate: on a 401 from `/api/buyer/*`, clear `orderpe.buyer.token` and go to buyer sign-in.
+- **Dev OTP:** env `BUYER_DEMO_OTP=000000`. When set, nothing is sent and that code works for any phone, through the normal limits and expiry. With `APP_ENV=production` the app **refuses to start** while it is set. It still lets anyone read any buyer's orders and address, so never set it on a stack that holds real buyers, production or not.
+- **Which WhatsApp number sends the OTP: still open (Q1).** Sending sits behind one function so the choice doesn't touch the API. Until a later change (`add-buyer-otp-sender`) picks one, a stack without `BUYER_DEMO_OTP` answers 503 `otp_unavailable`. Options:
 
   | Option | Works with | Notes |
   |---|---|---|
@@ -683,30 +688,37 @@ buyer_sessions(token_hash pk, phone, last_used_at)     -- 30-day sliding TTL (pr
   | b. **Reverse OTP**: the buyer taps `wa.me/<platform number>?text=LOGIN 123456`, and the inbound message proves they own the phone | Official or unofficial | No template needed, and the buyer opens the window. Still needs a platform number and a webhook route |
   | c. Send through the seller's channel the buyer last ordered from | Only inside that seller's 24 h window | Often fails; leaks the platform flow into seller chats. Not recommended |
 
-  For the demo, `BUYER_DEMO_OTP` is enough.
+#### G5. Buyer orders and tracking: **Done** (`app/routers/buyer.py`)
 
-#### G5. Buyer orders, tracking and "I've paid"
-
-Cross-seller lookup: `orders JOIN contacts ON contacts.id = orders.contact_id WHERE contacts.phone = :buyer_phone`, across all tenants.
+Read-only, across every seller: an order belongs to the buyer when its contact's phone equals the session phone. A buyer can't cancel (Q8 decided); they ask the seller in WhatsApp.
 
 | Method | Path | 2xx | Errors |
 |---|---|---|---|
 | GET | `/api/buyer/orders?limit=50&offset=0` | `[BuyerOrder]` newest first + `X-Total-Count` | 401 |
-| GET | `/api/buyer/orders/{id}` | BuyerOrder + `timeline` | 404 (not this phone's order) |
-| POST | `/api/buyer/orders/{id}/claim-payment` | Optional: the same move already exists as `POST /api/pay/{token}/claim` (G6, built). The buyer screens can use that with `pay_token` and skip this route | 409 when not `awaiting_payment` |
+| GET | `/api/buyer/orders/{id}` | BuyerOrder + `timeline` | 401; 404 `"Not found"` (not this phone's order) |
+
+"I've paid" has no buyer route: use `pay_token` with the existing `POST /api/pay/{token}/claim` (G6, built), and open the pay screen with `GET /api/pay/{token}`.
 
 ```json
-// BuyerOrder (proposed)
+// BuyerOrder
 {"id": 1, "number": 1, "seller": {"name": "Asha Kurtis", "whatsapp": "+919800000001"},
  "status": "awaiting_payment", "payment_method": "upi", "total_paise": 169800,
  "items": [{"code": "K12", "name": "Blue cotton kurta", "option": "M", "quantity": 2, "unit_price_paise": 84900}],
- "address": "Flat 4B, Lake View, MG Road, Pune 411001", "tracking": null,
+ "address": "Flat 4B, Lake View, MG Road, Pune 411001", "location": null, "tracking": null,
  "created_at": "2026-12-29T08:40:02Z", "updated_at": "2026-12-29T08:40:02Z",
  "pay_token": "EXAMPLE_TOKEN_1_xxxxxxxxxxxx",
- "timeline": [{"status": "awaiting_payment", "at": "2026-12-29T08:40:02Z"}]}   // detail only
+ "timeline": [{"status": "awaiting_payment", "at": "2026-12-29T08:40:02Z"}]}   // timeline on detail only, oldest first
 ```
 
-`timeline` is built from `events` rows (`order.created`, `order.status_changed` with `data.order_id`). The outbox is never pruned today. *shortcut: events as history breaks if the outbox is ever cleaned; add an `order_status_history` table then.* Don't expose `buyer.contact_id` or other tenant internals.
+| Field | Notes |
+|---|---|
+| `seller.whatsapp` | The seller's connected number, or `null`. Use for a `wa.me` link |
+| `location` | `{lat, lng, name, address}` when the buyer shared a pin, else `null` (same shape as the seller Order) |
+| `pay_token` | **Can be `null`**: always for COD, and for UPI orders once the pay link is dead (30 days after delivered/cancelled). Show "Pay now" only when it is set **and** `status` is `awaiting_payment` |
+| `timeline` | From a new `order_status_history` table, written on create and on every move. Not from the events outbox, which is pruned after 30 days (`EVENT_RETENTION_DAYS`). Orders that existed before the change get two backfilled entries at most: placed (`created_at`) and current status (`updated_at`) |
+| Not exposed | `tenant_id`, `contact_id`, `buyer_name`, `reminded_at` |
+
+If a seller erases the buyer (`DELETE /api/contacts/{id}`), that seller's orders drop out of the buyer's list; other sellers' orders and the buyer's session are unaffected.
 
 #### G6. Public pay JSON (for the SPA Pay screen): **Done** (`app/routers/pay.py`)
 
@@ -844,6 +856,7 @@ docker compose up -d --build      # rebuild after pulling backend changes
 - Run `docker compose exec app python scripts/seed_demo.py` (add `--reset` to re-seed). Logins: `owner@asha.demo`, `staff@asha.demo`, `owner@ravi.demo`, all with password `orderpe-demo-1` (or `DEMO_PASSWORD`). Details in G3.
 - These are already seeded on the current dev stack.
 - Optional: `GATEWAY_FAKE=1` in `.env` so replies and status notices succeed without a phone (G7).
+- For buyer screens: `BUYER_DEMO_OTP=000000` in `.env`, then `docker compose up -d app`. Sign in as the demo buyer `+919811110001` with code `000000` (G4). Off by default; without it sign-in answers 503. The limits still apply: after 5 sign-ins in an hour on one phone, use another seeded buyer phone. Orders placed before this change show a two-step timeline (placed, current); `seed_demo.py --reset` gives full timelines.
 - A real seller: `docker compose exec -e ADMIN_OWNER_PASSWORD='<10+ chars>' app python -m app.admin create-tenant --name "…" --vpa name@bank --owner-email …`
 
 **Trigger a bot conversation without a phone**
@@ -924,14 +937,14 @@ These use only the Nova components named in the brief. Props are not specified h
 
 ## 9. Open questions
 
-1. **OTP sender** (G4): a platform official number with an authentication template, reverse OTP, or something else? Who owns the Meta setup? The demo uses `BUYER_DEMO_OTP`.
+1. **OTP sender** (G4): still open. A platform official number with an authentication template, reverse OTP, or something else? Who owns the Meta setup? Deferred to a later change (`add-buyer-otp-sender`); until then only `BUYER_DEMO_OTP` works.
 2. **Pay link target:** keep WhatsApp links on the server HTML `/pay/{token}`, or switch `pay_link` to the SPA route now that G6 exists? The SPA needs its own path (for example `/b/pay/:token`) so it doesn't collide with the server route behind one origin.
 3. **Inbound image `media_url`:** `app/gateway.py` stores Baileys' `imageMessage.url`. (Inferred) That is WhatsApp's encrypted CDN URL, which browsers can't render. No image message exists in the dev DB to confirm. If it can't be rendered, the UI shows "Photo (open on phone)" until the backend downloads and decrypts media through Evolution.
 4. **Dashboard definitions:** which statuses count as revenue? Built (G8) as `confirmed` COD + `paid` + `shipped` + `delivered`, with "today" from IST midnight. Is COD `confirmed` revenue before delivery?
 5. **Pending handoffs vs takeovers:** should manual takeovers count as "needs reply"? This depends on G12's `paused_reason`.
 6. **Staff powers:** staff can cancel orders and delete products today. Is that intended?
 7. **Password reset** for sellers: by email (needs SMTP beyond Mailpit) or admin-only?
-8. **Buyer scope:** should the buyer see their address and full items for orders at every seller, and can a buyer cancel an unpaid order? (There is no buyer cancel transition today.)
+8. **Buyer scope:** **decided 2026-12-29**: read-only with full detail (items, address, location, tracking) at every seller; no buyer cancel.
 9. **Product images for the seed:** which https image host for demo products (the seed shouldn't depend on random external URLs)?
 10. **Deployment origin:** will production serve the SPA and the API on one domain (proxy, no CORS), or separately (G2 CORS option)?
 11. **PWA offline:** what should be cached offline (the app shell only is assumed)? Push notifications for new orders or handoffs are not in scope; there is no backend for them.

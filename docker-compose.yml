@@ -75,6 +75,7 @@ services:
       EVOLUTION_API_KEY: ${EVOLUTION_API_KEY}
       APP_INTERNAL_URL: http://app:8000   # where Evolution posts webhooks
       GATEWAY_FAKE: ${GATEWAY_FAKE:-0}     # 1 = simulate WhatsApp for demos without a phone; never in production
+      BUYER_DEMO_OTP: ${BUYER_DEMO_OTP:-}  # 6 digits = demo buyer sign-in code for any phone, nothing sent; never in production
       APP_ENV: ${APP_ENV:-dev}             # production = refuse demo settings and weak secrets, hide /docs
       MESSAGE_RETENTION_DAYS: ${MESSAGE_RETENTION_DAYS:-180} # delete chats older than this; 0 = keep forever
       EVENT_RETENTION_DAYS: ${EVENT_RETENTION_DAYS:-30}      # delete delivered outbox events older than this

@@ -13,9 +13,10 @@ from sqlalchemy.orm import Session as DB
 
 from app.config import settings
 from app.db import Base, get_db
-from app.models import Session, User
+from app.models import BuyerOtp, BuyerSession, Session, User
 
 SESSION_TTL = timedelta(days=14)
+BUYER_SESSION_TTL = timedelta(days=30)
 _ph = PasswordHasher()
 _bearer = HTTPBearer(auto_error=False)
 # Burned on unknown emails so login timing doesn't reveal which emails exist.
@@ -81,6 +82,36 @@ def owner_user(user: User = Depends(current_user)) -> User:
     if user.role != "owner":
         raise HTTPException(403, "Only the tenant owner can do this")
     return user
+
+
+def new_buyer_session(db: DB, phone: str) -> str:
+    token = secrets.token_urlsafe(32)
+    db.add(BuyerSession(token_hash=sha256(token), phone=phone, last_used_at=now()))
+    db.commit()
+    return token
+
+
+def current_buyer(creds: HTTPAuthorizationCredentials | None = Depends(_bearer), db: DB = Depends(get_db)) -> BuyerSession:
+    """Buyer auth. Reads only buyer_sessions, so a seller token never passes here (nor a buyer token in current_user)."""
+    if creds is None:
+        raise HTTPException(401, "Not authenticated")
+    sess = db.get(BuyerSession, sha256(creds.credentials))
+    if sess is None or now() - sess.last_used_at > BUYER_SESSION_TTL:
+        raise HTTPException(401, "Session expired or invalid")
+    sess.last_used_at = now()  # sliding expiry
+    db.commit()
+    return sess
+
+
+def end_buyer_session(db: DB, token: str) -> None:
+    db.execute(delete(BuyerSession).where(BuyerSession.token_hash == sha256(token)))
+    db.commit()
+
+
+def purge_buyer(db: DB) -> int:
+    """Delete idle buyer sessions and sign-in codes older than a day (past every rate-limit window). Caller commits."""
+    return (db.execute(delete(BuyerSession).where(BuyerSession.last_used_at < now() - BUYER_SESSION_TTL)).rowcount
+            + db.execute(delete(BuyerOtp).where(BuyerOtp.created_at < now() - timedelta(days=1))).rowcount)
 
 
 def service_key(creds: HTTPAuthorizationCredentials | None = Depends(_bearer)) -> None:

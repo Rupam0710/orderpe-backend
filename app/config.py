@@ -24,6 +24,9 @@ class Settings:
         self.outbox_poll_seconds = float(_env("OUTBOX_POLL_SECONDS", "1"))
         self.gateway_fake = _env("GATEWAY_FAKE", "0") == "1"  # dev/demo only: no WhatsApp, every send "succeeds"
         self.production = _env("APP_ENV", "dev") == "production"
+        self.buyer_demo_otp = _env("BUYER_DEMO_OTP", "")  # dev/demo only: this code signs any buyer phone in, and nothing is sent
+        if self.buyer_demo_otp and not (len(self.buyer_demo_otp) == 6 and self.buyer_demo_otp.isdigit()):
+            raise RuntimeError("BUYER_DEMO_OTP must be 6 digits")
         self.message_retention_days = int(_env("MESSAGE_RETENTION_DAYS", "180"))  # privacy policy: chats kept 180 days; 0 = forever
         self.event_retention_days = int(_env("EVENT_RETENTION_DAYS", "30"))  # delivered outbox rows
         if self.production:
@@ -40,6 +43,8 @@ class Settings:
             problems.append("the database password is shorter than 16 characters")
         if self.gateway_fake:
             problems.append("GATEWAY_FAKE=1 simulates WhatsApp and drops every buyer message")
+        if self.buyer_demo_otp:
+            problems.append("BUYER_DEMO_OTP lets anyone sign in as any buyer and read their orders")
         if not self.public_url.startswith("https://"):
             problems.append("APP_PUBLIC_URL must be https")
         if problems:

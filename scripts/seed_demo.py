@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session as DB  # noqa: E402
 
 from app.bot import HANDOFF_REPLY, step  # noqa: E402
 from app.db import SessionLocal  # noqa: E402
-from app.models import Channel, Contact, Event, Message, Order, Product, Tenant, User  # noqa: E402
+from app.models import Channel, Contact, Event, Message, Order, OrderStatusHistory, Product, Tenant, User  # noqa: E402
 from app.orders import TRANSITIONS, Line, create_order  # noqa: E402
 from app.routers.svc import order_placed_text  # noqa: E402
 from app.routers.webhooks import STOP_REPLY  # noqa: E402
@@ -130,6 +130,8 @@ class Seller:
         self.db.flush()
         ev = self.db.scalar(select(Event).where(Event.tenant_id == self.t.id, Event.type == "order.created", Event.status == "pending"))
         self._delivered(ev, created)
+        # create_order stamped it now. Before the order's fields change: this query autoflushes.
+        self.db.scalar(select(OrderStatusHistory).where(OrderStatusHistory.order_id == o.id)).at = created
         # set before the history flushes: a later flush that leaves updated_at alone would let onupdate reset it to now()
         o.created_at = o.updated_at = created
         o.tracking = tracking
@@ -146,6 +148,7 @@ class Seller:
             self.db.flush()
             self._delivered(ev, at)
             o.status, o.updated_at = new, at
+            self.db.add(OrderStatusHistory(order_id=o.id, status=new, at=at))
         self.db.flush()
         return o
 
@@ -234,7 +237,7 @@ def main(argv: list[str] | None = None) -> int:
             emails = db.scalars(select(User.email).where(User.tenant_id == s.t.id).order_by(User.id)).all()
             print(f"  {s.t.name} (tenant {s.t.id}): {', '.join(emails)}")
             print(f"    bot webhook: /webhooks/evolution/{s.channel.id}/{s.channel.webhook_secret}")
-        print(f"  Demo buyer phone (orders with both sellers): {DEMO_BUYER}")
+        print(f"  Demo buyer phone (orders with both sellers): {DEMO_BUYER}; buyer sign-in needs BUYER_DEMO_OTP set on the app")
     return 0
 
 

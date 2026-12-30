@@ -3,6 +3,7 @@
 A multi-tenant backend that turns Instagram/WhatsApp chats into logged orders paid to the seller's own UPI ID. It is API-first; the seller UI comes later (`add-seller-dashboard`).
 
 - Spec and plan: `openspec/changes/add-order-bot-foundation/`
+- Buyer sign-in and orders: `openspec/changes/add-buyer-auth/`; the frontend contract is `docs/frontend-handoff.md`
 - Roadmap: `plans/whatsapp-business-app/002_product-build/roadmap.md`
 
 ## Run locally
@@ -41,7 +42,7 @@ Create a seller (platform admin):
 docker compose exec -e ADMIN_OWNER_PASSWORD='<10+ chars>' app python -m app.admin create-tenant --name "Asha Kurtis" --vpa asha@okicici --owner-email asha@example.com
 ```
 
-Demo data instead (two sellers, orders in every status, chats): `docker compose exec app python scripts/seed_demo.py [--reset]`. Logins are printed at the end (password `orderpe-demo-1`, or `DEMO_PASSWORD`). For demos without a phone, set `GATEWAY_FAKE=1` in `.env` and run `docker compose up -d app`: WhatsApp is simulated, connects on the first status refresh and sends nothing. Never use it in production. Never connect a real WhatsApp number to a demo seller: the seeded buyer numbers look real, and payment reminders would go to them.
+Demo data instead (two sellers, orders in every status, chats): `docker compose exec app python scripts/seed_demo.py [--reset]`. Logins are printed at the end (password `orderpe-demo-1`, or `DEMO_PASSWORD`). For demos without a phone, set `GATEWAY_FAKE=1` in `.env` and run `docker compose up -d app`: WhatsApp is simulated, connects on the first status refresh and sends nothing. Never use it in production. For the buyer screens, set `BUYER_DEMO_OTP=000000` in `.env` the same way: the demo buyer `+919811110001` signs in with that code and nothing is sent (production refuses to start with it). Never connect a real WhatsApp number to a demo seller: the seeded buyer numbers look real, and payment reminders would go to them.
 
 The seller then logs in at `/docs`: call `POST /api/auth/login`, click **Authorize**, paste the token, and use the `/api/*` endpoints.
 
@@ -164,6 +165,82 @@ docker compose exec -T postgres psql -U app app -c "update events set status='pe
 ```
 
 Re-sent buyer messages (`message.received`) get bot replies hours late. Re-send only recent ones, or reply to those buyers yourself.
+
+## Seller access
+
+Owners and staff log in with email and password and work through `/api/*` (in `/docs` until the seller UI exists). Every call is scoped to their own shop; settings, staff and WhatsApp connect are owner only. Full contract: `docs/frontend-handoff.md` §1–2.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Seller as Seller (owner or staff)
+    participant App as OrderPe app
+    participant DB as Postgres
+    participant Evo as Evolution API (WhatsApp)
+    actor Buyer
+
+    Seller->>App: POST /api/auth/login (email, password)
+    App-->>Seller: seller token (14 days, renewed on use)
+    Seller->>App: GET /api/orders?status=payment_claimed
+    App->>DB: orders of this shop only
+    App-->>Seller: orders + X-Total-Count
+    Seller->>App: POST /api/orders/{id}/status (paid)
+    App->>DB: check the move is allowed, save it, add to order_status_history and the events outbox
+    App->>Evo: payment-received notice (24 h window or template rules)
+    Evo->>Buyer: WhatsApp message
+    App-->>Seller: status + buyer_notified (false with a reason if it couldn't be sent)
+    Seller->>App: POST /api/contacts/{id}/takeover
+    Note over App: bot paused for 24 h for this buyer
+    Seller->>App: POST /api/contacts/{id}/messages (reply)
+    App->>Evo: send the reply
+    Evo->>Buyer: WhatsApp message
+    Seller->>App: POST /api/contacts/{id}/resume
+    Note over App: bot answers this buyer again
+```
+
+## Buyer access
+
+Buyers have no account. They sign in with their phone number and a 6-digit code, then see, read-only, every order placed from that number at every seller, with a status timeline. They pay through the existing pay link. Shapes and errors: `docs/frontend-handoff.md` §2.9 and §6 G4–G5.
+
+| Endpoint | What it does |
+|---|---|
+| `POST /api/buyer/otp/request` `{"phone": "98111 10001"}` | Creates a code (10 digits get `+91`). Same 202 whether or not the phone has orders |
+| `POST /api/buyer/otp/verify` `{"phone": …, "code": "000000"}` | Returns a buyer token (30 days, renewed on use) |
+| `GET /api/buyer/orders`, `GET /api/buyer/orders/{id}` | The buyer's orders across sellers; the detail adds `timeline` |
+| `POST /api/buyer/logout` | Ends the session |
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Buyer as Buyer (browser)
+    participant App as OrderPe app
+    participant DB as Postgres
+
+    Buyer->>App: POST /api/buyer/otp/request (phone)
+    App->>DB: check per-phone limits, store the code hashed
+    Note over App: demo: the code is BUYER_DEMO_OTP and nothing is sent<br/>no demo code and no sender: 503 otp_unavailable
+    App-->>Buyer: 202 (same answer for any phone)
+    Buyer->>App: POST /api/buyer/otp/verify (phone, code)
+    App->>DB: newest code only, 5 tries, single use, then create a buyer session
+    App-->>Buyer: buyer token
+    Buyer->>App: GET /api/buyer/orders (Bearer buyer token)
+    App->>DB: orders whose contact phone = session phone, at every seller
+    App-->>Buyer: orders, newest first, with pay_token while the pay link is live
+    Buyer->>App: GET /api/buyer/orders/{id}
+    App->>DB: order_status_history for that order
+    App-->>Buyer: order + timeline
+    Buyer->>App: POST /api/pay/{pay_token}/claim ("I've paid")
+    Note over App,DB: same move as replying PAID in WhatsApp: adds payment_claimed to the timeline
+```
+
+- **No real code sender yet.** Only the demo code works: set `BUYER_DEMO_OTP=000000` in `.env`, then `docker compose up -d app`. It works for any phone and sends nothing. Without it, sign-in answers 503 `otp_unavailable`. `APP_ENV=production` refuses to start with it set, and it must never be on any stack with real buyers: anyone could read their orders and addresses.
+- **Limits, per phone:** one code per 30 s, 5 per hour; 5 wrong tries kill a code; each code works once and lasts 5 minutes. The demo code obeys them too. To clear them in dev: `docker compose exec -T postgres psql -U app app -c "delete from buyer_otps"`.
+- **Buyer and seller tokens are separate:** each gets 401 on the other's routes. In `/docs`, **Authorize** holds one token for the whole page, so with a buyer token use the **buyer** section (`/api/buyer/orders`, not the seller `/api/orders`).
+- **Timeline:** read from `order_status_history`, written on every status change (the events outbox is pruned, so it can't serve as history). Orders created before this table existed show two steps: placed and current.
+- **Erased buyers:** when a seller erases a buyer, that seller's orders disappear from the buyer's list; other sellers' orders stay.
+- **Housekeeping:** idle buyer sessions and codes older than a day are deleted hourly with the other purges.
+
+Try it: run the demo seed, set `BUYER_DEMO_OTP`, open `/docs`, request and verify a code for `9811110001` (the demo buyer, with orders at both sellers), click **Authorize**, paste the token, and call `GET /api/buyer/orders`.
 
 ## Pilot checklist (task 7.2, needs a real phone)
 

@@ -6,7 +6,7 @@ from app.config import settings
 from app.events import start_delivery_loop
 from app.web import Hardening
 
-from app.routers import auth, catalog, channel, contacts, dashboard, orders, pay, svc, tenant, webhooks
+from app.routers import auth, buyer, catalog, channel, contacts, dashboard, orders, pay, svc, tenant, webhooks
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
@@ -18,8 +18,8 @@ async def lifespan(_: FastAPI):
 
 # No public API schema in production: it maps /svc and the webhooks for anyone who finds the host.
 docs = {} if not settings.production else {"docs_url": None, "redoc_url": None, "openapi_url": None}
-app = FastAPI(lifespan=lifespan, title="OrderPe API", description="Seller API (/api), n8n service API (/svc), webhooks and the buyer pay page.", **docs)
-for r in (auth, tenant, channel, contacts, catalog, orders, dashboard, svc, webhooks, pay):
+app = FastAPI(lifespan=lifespan, title="OrderPe API", description="Seller API (/api), buyer API (/api/buyer), n8n service API (/svc), webhooks and the buyer pay page.", **docs)
+for r in (auth, tenant, channel, contacts, catalog, orders, dashboard, buyer, svc, webhooks, pay):
     app.include_router(r.router)
 app.include_router(svc.global_router)
 app.include_router(pay.api_router)
