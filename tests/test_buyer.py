@@ -70,9 +70,9 @@ def test_code_is_single_use(client, demo):
     assert r.status_code == 400 and r.json()["detail"] == {"reason": "expired"}
 
 
-def test_five_wrong_tries_kill_the_code(client, demo):
+def test_three_wrong_tries_kill_the_code(client, demo):
     client.post("/api/buyer/otp/request", json={"phone": BUYER})
-    for left in (4, 3, 2, 1, 0):
+    for left in (2, 1, 0):
         r = client.post("/api/buyer/otp/verify", json={"phone": BUYER, "code": "123456"})
         assert r.status_code == 400 and r.json()["detail"] == {"reason": "invalid_code", "attempts_left": left}
     assert client.post("/api/buyer/otp/verify", json={"phone": BUYER, "code": "000000"}).json()["detail"] == {"reason": "expired"}
@@ -125,7 +125,7 @@ def shops(db, make_tenant, connect):
     """Two sellers; the buyer has orders at both, and someone else has one at the first."""
     out = []
     for name, vpa, phone in (("Asha Kurtis", "asha@okicici", "+919800000001"), ("Ravi Spices", "ravi@okaxis", None)):
-        tenant, h = make_tenant(name, vpa=vpa)
+        tenant, h = make_tenant(name, vpa=vpa, owner_email=f"owner@{vpa.split('@')[0]}.demo")  # the demo code is for demo sellers
         if phone:
             connect(tenant, phone=phone)
         tenant = db.get(Tenant, tenant.id)
@@ -207,3 +207,76 @@ def test_history_survives_prune(db, shops):
     prune(db)
     assert list(db.scalars(select(OrderStatusHistory.status).where(OrderStatusHistory.order_id == o.id).order_by(OrderStatusHistory.id))) == [
         "awaiting_payment", "payment_claimed", "paid", "shipped"]
+
+
+def test_ten_wrong_codes_a_day_lock_the_phone(client, db, demo):
+    for _ in range(4):
+        age_codes(db, timedelta(minutes=1))  # past the 30 s resend wait
+        client.post("/api/buyer/otp/request", json={"phone": BUYER})
+        for _ in range(3):
+            client.post("/api/buyer/otp/verify", json={"phone": BUYER, "code": "123456"})
+    age_codes(db, timedelta(minutes=1))
+    r = client.post("/api/buyer/otp/request", json={"phone": BUYER})
+    assert r.status_code == 429 and int(r.headers["Retry-After"]) > 3600
+
+
+def test_demo_code_never_signs_in_a_real_sellers_buyer(client, db, make_tenant, demo):
+    real, _ = make_tenant("Real Shop", vpa="real@okicici")  # owner email is not *.demo
+    db.add(Contact(tenant_id=real.id, phone=BUYER, name="Priya", opt_in="unknown", bot_state={}))
+    db.commit()
+    r = client.post("/api/buyer/otp/request", json={"phone": BUYER})
+    assert r.status_code == 503 and r.json()["detail"] == {"reason": "otp_unavailable"}  # falls back to the real sender
+    assert client.post("/api/buyer/otp/request", json={"phone": "+919811110009"}).status_code == 202  # unknown phone: demo code
+
+
+@pytest.fixture
+def sender(monkeypatch, db, make_tenant):
+    """A platform sending number, and one seller who knows BUYER."""
+    from app.routers import buyer
+
+    monkeypatch.setattr(settings, "buyer_otp_instance", "orderpe-otp")
+    monkeypatch.setattr(buyer, "_sends", __import__("collections").deque())
+    shop, _ = make_tenant("Real Shop", vpa="real@okicici")
+    db.add(Contact(tenant_id=shop.id, phone=BUYER, name="Priya", opt_in="unknown", bot_state={}))
+    db.commit()
+
+
+def test_code_sent_from_platform_number_signs_in(client, db, fake_gw, sender):
+    from app.models import Message
+
+    assert client.post("/api/buyer/otp/request", json={"phone": BUYER}).status_code == 202
+    [sent] = fake_gw.sent
+    assert sent["phone"] == BUYER and "sign-in code" in sent["text"]
+    assert db.scalar(select(func.count()).select_from(Message)) == 0  # never lands in a seller's chat
+    r = client.post("/api/buyer/otp/verify", json={"phone": BUYER, "code": sent["text"][:6]})
+    assert r.status_code == 200 and r.json()["phone"] == BUYER
+
+
+def test_unknown_phone_gets_same_answer_but_no_message(client, db, fake_gw, sender):
+    r = client.post("/api/buyer/otp/request", json={"phone": "+919800000123"})
+    assert r.status_code == 202 and fake_gw.sent == []
+    assert db.scalar(select(func.count()).select_from(BuyerOtp)) == 1  # counted, so the limits match a real buyer's
+
+
+def test_gateway_down_gets_same_answer_and_logs_no_code(client, db, fake_gw, sender, caplog, monkeypatch):
+    from app.gateway import GatewayError, gateway
+
+    def boom(name, phone, text):
+        raise GatewayError(f"POST /message/sendText/{name} -> 500: {text}")
+
+    monkeypatch.setattr(gateway, "send_text", boom)
+    monkeypatch.setattr("app.routers.buyer.log.disabled", False)  # the in-process alembic upgrade in conftest disables existing loggers
+    with caplog.at_level("ERROR", logger="buyer"):
+        assert client.post("/api/buyer/otp/request", json={"phone": BUYER}).status_code == 202
+    assert "buyer code not sent" in caplog.text and "******" in caplog.text
+    assert not any(ch.isdigit() for ch in caplog.text.split("-> 500:")[1][:12])  # the code was masked
+
+
+def test_hourly_send_cap_refuses_every_phone(client, db, fake_gw, sender, monkeypatch):
+    monkeypatch.setattr("app.routers.buyer.SENDS_PER_HOUR", 1)
+    assert client.post("/api/buyer/otp/request", json={"phone": BUYER}).status_code == 202
+    for phone in ("+919800000123", BUYER):  # unknown and known alike, so the cap reveals nothing
+        age_codes(db, timedelta(minutes=1))
+        r = client.post("/api/buyer/otp/request", json={"phone": phone})
+        assert r.status_code == 503 and r.json()["detail"] == {"reason": "otp_unavailable"}
+    assert len(fake_gw.sent) == 1

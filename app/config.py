@@ -12,7 +12,7 @@ class Settings:
     """Read once at import. Tests set env vars before importing app."""
 
     def __init__(self) -> None:
-        self.database_url = _env("DATABASE_URL", "postgresql+psycopg://app:app@localhost:5433/app")
+        self.database_url = _env("DATABASE_URL", "postgresql+psycopg://orderpe@localhost:5433/app")  # set the password in DATABASE_URL
         self.public_url = _env("APP_PUBLIC_URL", "http://localhost:8000").rstrip("/")
         self.internal_url = _env("APP_INTERNAL_URL", "http://localhost:8000").rstrip("/")
         self.secret_key = _env("SECRET_KEY")
@@ -27,6 +27,7 @@ class Settings:
         self.buyer_demo_otp = _env("BUYER_DEMO_OTP", "")  # dev/demo only: this code signs any buyer phone in, and nothing is sent
         if self.buyer_demo_otp and not (len(self.buyer_demo_otp) == 6 and self.buyer_demo_otp.isdigit()):
             raise RuntimeError("BUYER_DEMO_OTP must be 6 digits")
+        self.buyer_otp_instance = _env("BUYER_OTP_INSTANCE", "")  # Evolution instance on the operator's own WhatsApp number that sends buyer codes; empty = 503
         self.message_retention_days = int(_env("MESSAGE_RETENTION_DAYS", "180"))  # privacy policy: chats kept 180 days; 0 = forever
         self.event_retention_days = int(_env("EVENT_RETENTION_DAYS", "30"))  # delivered outbox rows
         self.media_dir = _env("MEDIA_DIR", "media")  # uploaded product images, served at /media

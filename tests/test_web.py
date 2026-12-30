@@ -28,3 +28,18 @@ def test_access_log_masks_pay_tokens_and_webhook_secrets():
         rec.args = ("ip", "POST", path, "1.1", 200)
         MaskSecrets().filter(rec)
         assert rec.args[2] == masked
+
+
+def test_internal_paths_refuse_requests_from_a_proxy_or_tunnel(client):
+    for path in ("/svc/payment-reminders/due", "/webhooks/evolution/1/x", "/docs", "/openapi.json"):
+        for header in ("X-Forwarded-For", "CF-Connecting-IP", "Forwarded"):
+            r = client.get(path, headers={header: "203.0.113.9"})
+            assert r.status_code == 404, (path, header)
+    assert client.get("/healthz", headers={"X-Forwarded-For": "203.0.113.9"}).status_code == 200
+    assert client.get("/openapi.json").status_code == 200  # from this machine or the compose network: still there in dev
+
+
+def test_non_ascii_secrets_fail_closed(client, make_tenant, connect):
+    channel = connect(make_tenant()[0])
+    assert client.get("/svc/payment-reminders/due", headers={"Authorization": b"Bearer \xe9"}).status_code == 401
+    assert client.post(f"/webhooks/evolution/{channel.id}/%C3%A9", json={}).status_code == 401

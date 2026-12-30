@@ -1,12 +1,16 @@
 # Local and first-deploy stack. Versions are pinned on purpose; see README "Pinned versions".
+# Images are also pinned by digest (multi-arch index), so a re-pull never changes them silently. To update one:
+# docker pull <image:tag>, rescan with trivy, then copy the new digest from `docker image inspect --format '{{index .RepoDigests 0}}' <image:tag>`.
 services:
   postgres:
-    image: postgres:17-alpine
+    image: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
     environment:
       POSTGRES_USER: app
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: app
-      # Evolution and n8n log in with their own non-superuser roles (deploy/postgres-roles.sh)
+      # The app, Evolution and n8n log in with their own non-superuser roles (deploy/postgres-roles.sh);
+      # POSTGRES_PASSWORD is the superuser's, used only for admin work.
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?set APP_DB_PASSWORD in .env}
       EVOLUTION_DB_PASSWORD: ${EVOLUTION_DB_PASSWORD:?set EVOLUTION_DB_PASSWORD in .env}
       N8N_DB_PASSWORD: ${N8N_DB_PASSWORD:?set N8N_DB_PASSWORD in .env}
     volumes:
@@ -20,7 +24,7 @@ services:
       retries: 10
 
   evolution:
-    image: evoapicloud/evolution-api:v2.3.8
+    image: evoapicloud/evolution-api:v2.3.8@sha256:b2712c06caf333c7a7ade3bbbdd25f70c32abb74537ec75f786c24c99675deb3
     depends_on: {postgres: {condition: service_healthy}}
     environment:
       SERVER_URL: ${EVOLUTION_PUBLIC_URL}
@@ -40,7 +44,7 @@ services:
     ports: ["127.0.0.1:8180:8080"]
 
   n8n:
-    image: n8nio/n8n:3.7.5
+    image: n8nio/n8n:3.7.5@sha256:ffdb8e7579dc895a636f2454beddc52d2fdb96877b5469f89bc5d0d95b955f67
     depends_on: {postgres: {condition: service_healthy}}
     environment:
       DB_TYPE: postgresdb
@@ -50,6 +54,11 @@ services:
       DB_POSTGRESDB_PASSWORD: ${N8N_DB_PASSWORD}
       N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY}
       GENERIC_TIMEZONE: Asia/Kolkata
+      # Run data copies buyer phones, names and messages: keep none for successful runs, errors for 3 days.
+      EXECUTIONS_DATA_SAVE_ON_SUCCESS: none
+      EXECUTIONS_DATA_SAVE_ON_ERROR: all
+      EXECUTIONS_DATA_PRUNE: "true"
+      EXECUTIONS_DATA_MAX_AGE: "72"
       N8N_DIAGNOSTICS_ENABLED: "false"
       # Workflows read these with $env; they are our own keys, never a tenant's.
       N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
@@ -65,7 +74,7 @@ services:
     build: .
     depends_on: {postgres: {condition: service_healthy}}
     environment:
-      DATABASE_URL: postgresql+psycopg://app:${POSTGRES_PASSWORD}@postgres:5432/app
+      DATABASE_URL: postgresql+psycopg://orderpe:${APP_DB_PASSWORD}@postgres:5432/app   # owner of the app database, not a superuser
       APP_PUBLIC_URL: ${APP_PUBLIC_URL}
       SECRET_KEY: ${SECRET_KEY}
       SERVICE_API_KEY: ${SERVICE_API_KEY}
@@ -76,6 +85,7 @@ services:
       APP_INTERNAL_URL: http://app:8000   # where Evolution posts webhooks
       GATEWAY_FAKE: ${GATEWAY_FAKE:-0}     # 1 = simulate WhatsApp for demos without a phone; never in production
       BUYER_DEMO_OTP: ${BUYER_DEMO_OTP:-}  # 6 digits = demo buyer sign-in code for any phone, nothing sent; never in production
+      BUYER_OTP_INSTANCE: ${BUYER_OTP_INSTANCE:-}  # Evolution instance on your own spare number that sends buyer sign-in codes
       APP_ENV: ${APP_ENV:-dev}             # production = refuse demo settings and weak secrets, hide /docs
       MESSAGE_RETENTION_DAYS: ${MESSAGE_RETENTION_DAYS:-180} # delete chats older than this; 0 = keep forever
       EVENT_RETENTION_DAYS: ${EVENT_RETENTION_DAYS:-30}      # delete delivered outbox events older than this
@@ -83,7 +93,7 @@ services:
     ports: ["127.0.0.1:8100:8000"]
 
   mailpit:   # dev only: catches handoff emails at http://localhost:8025. Point n8n's SMTP credential at a real server in production.
-    image: axllent/mailpit:v1.35.1
+    image: axllent/mailpit:v1.35.1@sha256:1f1a10999bb1ff72519f4d2693b1e08d878dd90f3beeb6abb5ecf1889f960721
     ports: ["127.0.0.1:8025:8025"]
 
 volumes:

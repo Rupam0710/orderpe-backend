@@ -22,18 +22,30 @@ The system SHALL accept `POST /api/buyer/otp/request {phone}`, normalise the pho
 - **THEN** the answer is 422 with `field: "phone"`
 
 #### Scenario: No sender configured
-- **WHEN** `BUYER_DEMO_OTP` is unset and no real sender exists
+- **WHEN** `BUYER_DEMO_OTP` and `BUYER_OTP_INSTANCE` are both unset
 - **THEN** the answer is 503 `{reason: "otp_unavailable"}` and nothing is stored
 
+#### Scenario: Code sent from the operator's number
+- **WHEN** `BUYER_OTP_INSTANCE` is set and a seller has the phone as a contact
+- **THEN** the code is sent as WhatsApp text from that instance, stored in no seller's chat, and the answer is 202
+
+#### Scenario: Unknown phone or failed send
+- **WHEN** no seller knows the phone, or the gateway refuses the send
+- **THEN** the answer is still 202, a code is stored for the limits, and nothing reaches the logs except the masked code
+
+#### Scenario: Hourly send cap
+- **WHEN** 200 codes have been sent in the last hour
+- **THEN** every request answers 503 `{reason: "otp_unavailable"}`
+
 ### Requirement: Buyer verifies the code
-The system SHALL accept `POST /api/buyer/otp/verify {phone, code}` against the newest unconsumed, unexpired code for that phone. A correct code SHALL be consumed and return 200 `{token, phone}`. A wrong code SHALL return 400 `{reason: "invalid_code", attempts_left}`, and after 5 wrong tries the code SHALL stop working. An expired or consumed code SHALL return 400 `{reason: "expired"}`.
+The system SHALL accept `POST /api/buyer/otp/verify {phone, code}` against the newest unconsumed, unexpired code for that phone. A correct code SHALL be consumed and return 200 `{token, phone}`. A wrong code SHALL return 400 `{reason: "invalid_code", attempts_left}`, and after 3 wrong tries the code SHALL stop working. After 10 wrong tries on one phone within 24 hours, code requests for that phone SHALL return 429 `rate_limited`. An expired or consumed code SHALL return 400 `{reason: "expired"}`.
 
 #### Scenario: Code reused
 - **WHEN** a buyer verifies a code that already signed them in
 - **THEN** the answer is 400 `expired`
 
-#### Scenario: Five wrong tries
-- **WHEN** a buyer sends 5 wrong codes and then the right one
+#### Scenario: Three wrong tries
+- **WHEN** a buyer sends 3 wrong codes and then the right one
 - **THEN** the right one is refused with 400 `expired`
 
 ### Requirement: Buyer sessions are separate from seller sessions

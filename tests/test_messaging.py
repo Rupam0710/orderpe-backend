@@ -55,3 +55,14 @@ def test_gateway_failure_is_recorded(db, make_tenant, connect, fake_gw):
         send_message(db, tenant, c, "hello")
     assert e.value.reason == "gateway_error"
     assert db.scalar(select(Message)).status == "failed"
+
+
+def test_erased_buyer_is_never_messaged(db, make_tenant, connect):
+    from app.routers.contacts import erase
+
+    tenant, contact = setup(db, make_tenant, connect, "unofficial", 1)
+    erase(db, contact)
+    db.commit()
+    with pytest.raises(SendRefused) as e:
+        send_message(db, tenant, contact, "Order shipped")
+    assert e.value.reason == "erased"

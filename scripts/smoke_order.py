@@ -4,7 +4,7 @@ Plays a buyer conversation by posting gateway webhooks to the app, then waits fo
 Proves: webhook -> app -> outbox -> n8n (signature check) -> /svc bot step -> order + pay link.
 There is no real phone, so replies to WhatsApp fail at the gateway and are stored as failed messages; that is expected here.
 
-Run: DATABASE_URL=postgresql+psycopg://app:<POSTGRES_PASSWORD>@localhost:5433/app uv run python scripts/smoke_order.py
+Run: DATABASE_URL=postgresql+psycopg://orderpe:<APP_DB_PASSWORD>@localhost:5433/app uv run python scripts/smoke_order.py
 """
 
 import os
@@ -14,7 +14,7 @@ import time
 
 import httpx
 
-os.environ.setdefault("DATABASE_URL", "postgresql+psycopg://app:app@localhost:5433/app")
+os.environ.setdefault("DATABASE_URL", "postgresql+psycopg://orderpe@localhost:5433/app")  # pass the password in DATABASE_URL
 for _k in ("SECRET_KEY", "SERVICE_API_KEY", "EVENTS_HMAC_SECRET", "N8N_EVENTS_URL", "EVOLUTION_API_KEY"):
     os.environ.setdefault(_k, "unused-by-smoke")  # the script only touches the database
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -31,7 +31,7 @@ MAILPIT = os.environ.get("SMOKE_MAILPIT_URL", "http://localhost:8025")
 
 def main() -> int:
     run = secrets.token_hex(3)
-    owner_email = f"smoke-{run}@example.com"
+    owner_email = f"smoke-{run}@smoke.demo"  # .demo: the demo buyer code may serve its phones, and seed_demo --reset clears it
     with SessionLocal() as db:
         tenant = create_tenant(db, name=f"Smoke {run}", vpa="smoke@okicici", payee_name="Smoke Shop", owner_email=owner_email, owner_password=secrets.token_urlsafe(16))
         ch = Channel(tenant_id=tenant.id, provider="unofficial", instance_name=f"smoke-{run}", webhook_secret=secrets.token_urlsafe(16), status="connected", phone="+919800000000")

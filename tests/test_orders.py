@@ -302,3 +302,10 @@ def test_csv_neutralises_formulas_and_reports_truncation(client, db, shop, monke
 def test_negative_paging_is_422_not_500(client, shop, url):
     _, h, _, _ = shop()
     assert client.get(url, headers=h).status_code == 422
+
+
+def test_order_total_stays_inside_the_column(db, shop):
+    t, _, p, c = shop()
+    p.price_paise = 100_000_000  # ₹10 lakh, the price ceiling
+    with pytest.raises(ValueError):
+        create_order(db, t, c, [Line(p, None, 20), Line(p, None, 20)], buyer_name="B", address="12 MG Road, Pune", location=None, payment_method="upi")

@@ -16,7 +16,7 @@ WINDOW = timedelta(hours=24)
 class SendRefused(Exception):
     def __init__(self, reason: str):
         super().__init__(reason)
-        self.reason = reason  # no_channel | outside_window | not_opted_in | gateway_error
+        self.reason = reason  # no_channel | outside_window | not_opted_in | gateway_error | erased
 
 
 def in_window(contact: Contact) -> bool:
@@ -33,6 +33,8 @@ def store_message(db: DB, **fields) -> Message | None:
 def send_message(db: DB, tenant: Tenant, contact: Contact, text: str, *, category: str = "service", template_event: str | None = None, template_params: list[str] | None = None) -> Message:
     """Send text inside the window; outside it, send the tenant's mapped template (official only) or refuse.
     Commits the stored outbound message. Raises SendRefused."""
+    if contact.phone.startswith("erased-"):  # privacy erase: no number left to message
+        raise SendRefused("erased")
     channel = db.scalar(select(Channel).where(Channel.tenant_id == tenant.id))
     if channel is None or channel.status != "connected":
         raise SendRefused("no_channel")

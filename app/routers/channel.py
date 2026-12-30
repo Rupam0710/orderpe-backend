@@ -1,4 +1,5 @@
 import json
+import logging
 import secrets
 from typing import Literal
 
@@ -15,11 +16,18 @@ from app.routers.webhooks import set_channel_status
 from app.security import encrypt, owner_user
 
 router = APIRouter(prefix="/api/channel", tags=["channel"])
+log = logging.getLogger("channel")
 
 BAN_RISK_NOTICE = (
     "The unofficial connection drives WhatsApp Web. It is against WhatsApp's terms and the number can be banned, "
     "especially if it messages people who did not write first. Use the official Cloud API for anything beyond a pilot."
 )
+
+
+def gateway_down(e: GatewayError) -> HTTPException:
+    """Evolution's reply can carry internal URLs and paths: log it, tell the owner only that it failed."""
+    log.warning("gateway error: %s", e)
+    return HTTPException(502, "WhatsApp gateway error. Try again.")
 
 
 class ConnectIn(BaseModel):
@@ -71,7 +79,7 @@ def connect(body: ConnectIn, user: User = Depends(owner_user), db: DB = Depends(
         created = gateway.create_instance(channel.instance_name, body.provider, f"{settings.internal_url}/webhooks/evolution/{channel.id}/{channel.webhook_secret}", creds)
     except GatewayError as e:
         db.rollback()
-        raise HTTPException(502, f"WhatsApp gateway error: {e}")
+        raise gateway_down(e)
     if body.provider == "official":
         set_channel_status(db, channel, "connected", phone)
     db.commit()
@@ -89,7 +97,7 @@ def qr(user: User = Depends(owner_user), db: DB = Depends(get_db)) -> dict:
     try:
         return {"qr": gateway.qr(channel.instance_name).get("base64"), "status": channel.status}
     except GatewayError as e:
-        raise HTTPException(502, f"WhatsApp gateway error: {e}")
+        raise gateway_down(e)
 
 
 @router.post("/refresh")
@@ -101,7 +109,7 @@ def refresh(user: User = Depends(owner_user), db: DB = Depends(get_db)) -> dict:
     try:
         state = gateway.state(channel.instance_name)
     except GatewayError as e:
-        raise HTTPException(502, f"WhatsApp gateway error: {e}")
+        raise gateway_down(e)
     if state == "open":  # downgrades come only from webhooks, which carry the reason
         set_channel_status(db, channel, "connected")
     db.commit()
