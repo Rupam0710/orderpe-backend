@@ -628,7 +628,7 @@ Each gap was checked against the code at `1dacc33`; anything not exercised is ma
 
 Rebuilt on 2026-12-29; the live OpenAPI now has the sold-out route. Rebuild again after pulling backend changes: `docker compose up -d --build app`.
 
-#### G2. Same-origin access (no CORS today)
+#### G2. Same-origin access (no CORS): **decided, one domain** (Q10)
 
 `app/main.py` adds no CORS middleware (only `app/web.py`'s body-size cap and security headers).
 
@@ -944,13 +944,13 @@ These use only the Nova components named in the brief. Props are not specified h
 ## 9. Open questions
 
 1. **OTP sender** (G4): still open. A platform official number with an authentication template, reverse OTP, or something else? Who owns the Meta setup? Deferred to a later change (`add-buyer-otp-sender`); until then only `BUYER_DEMO_OTP` works.
-2. **Pay link target:** keep WhatsApp links on the server HTML `/pay/{token}`, or switch `pay_link` to the SPA route now that G6 exists? The SPA needs its own path (for example `/b/pay/:token`) so it doesn't collide with the server route behind one origin.
+2. **Pay link target:** **decided 2026-12-30**: keep WhatsApp links on the server page `/pay/{token}` for now; switch only after the frontend pay screen is live. Was: keep WhatsApp links on the server HTML `/pay/{token}`, or switch `pay_link` to the SPA route now that G6 exists? The SPA needs its own path (for example `/b/pay/:token`) so it doesn't collide with the server route behind one origin.
 3. **Inbound image `media_url`:** `app/gateway.py` stores Baileys' `imageMessage.url`. (Inferred) That is WhatsApp's encrypted CDN URL, which browsers can't render. No image message exists in the dev DB to confirm. If it can't be rendered, the UI shows "Photo (open on phone)" until the backend downloads and decrypts media through Evolution.
-4. **Dashboard definitions:** which statuses count as revenue? Built (G8) as `confirmed` COD + `paid` + `shipped` + `delivered`, with "today" from IST midnight. Is COD `confirmed` revenue before delivery?
+4. **Dashboard definitions:** **decided 2026-12-30**: keep as built (COD counts from `confirmed`). Was: which statuses count as revenue? Built (G8) as `confirmed` COD + `paid` + `shipped` + `delivered`, with "today" from IST midnight. Is COD `confirmed` revenue before delivery?
 5. **Pending handoffs vs takeovers:** **decided 2026-12-30**: bot handoffs only. A staff takeover means someone is already on it, so it is left out of `pending_handoffs` and `needs_reply=true`.
-6. **Staff powers:** staff can cancel orders and delete products today. Is that intended?
+6. **Staff powers:** **decided 2026-12-30**: yes, keep it; staff may cancel orders and delete products. Was: staff can cancel orders and delete products today. Is that intended?
 7. **Password reset** for sellers: **decided 2026-12-30**: no email. The owner resets staff passwords in the app; the operator resets owner passwords with the admin command (G17).
 8. **Buyer scope:** **decided 2026-12-29**: read-only with full detail (items, address, location, tracking) at every seller; no buyer cancel.
-9. **Product images for the seed:** which https image host for demo products (the seed shouldn't depend on random external URLs)?
-10. **Deployment origin:** will production serve the SPA and the API on one domain (proxy, no CORS), or separately (G2 CORS option)?
+9. **Product images for the seed:** which https image host for demo products (the seed shouldn't depend on random external URLs)? Now that uploads exist (G14), the seed could also ship a few small images in the repo and store them like uploads.
+10. **Deployment origin:** **decided 2026-12-30**: one domain. The proxy serves the frontend and routes `/api`, `/pay` and `/media` to the app; no CORS (G2). Was: will production serve the SPA and the API on one domain (proxy, no CORS), or separately (G2 CORS option)?
 11. **PWA offline:** what should be cached offline (the app shell only is assumed)? Push notifications for new orders or handoffs are not in scope; there is no backend for them.
