@@ -675,7 +675,7 @@ What it creates:
 
 #### G4. Buyer auth (WhatsApp OTP): **Done** (`app/routers/buyer.py`), interim sender on the operator's number
 
-Built from the OpenSpec change `openspec/changes/add-buyer-auth`; shapes below were checked against the running stack. Buyers have no account: a session is tied to a phone number, and their orders are the per-seller `contacts` rows with that phone.
+Built from the OpenSpec change `add-buyer-auth` (archived at `openspec/changes/archive/2026-12-30-add-buyer-auth`, spec `openspec/specs/buyer-access`); shapes below were checked against the running stack. Buyers have no account: a session is tied to a phone number, and their orders are the per-seller `contacts` rows with that phone.
 
 **Audience separation.** Buyer sessions live in their own table (`buyer_sessions`, 30-day sliding expiry), checked only by `current_buyer`. A seller token gets 401 on `/api/buyer/*` and a buyer token gets 401 on seller routes. Token format is the same opaque 43-char string as sellers'.
 
