@@ -4,6 +4,7 @@ A multi-tenant backend that turns Instagram/WhatsApp chats into logged orders pa
 
 - Spec and plan: `openspec/changes/add-order-bot-foundation/`
 - Buyer sign-in and orders: `openspec/changes/add-buyer-auth/`; the frontend contract is `docs/frontend-handoff.md`
+- Product image upload, staff and admin password reset, chat-list pause reason and last message: `openspec/changes/add-seller-tools/`
 - Roadmap: `plans/whatsapp-business-app/002_product-build/roadmap.md`
 
 ## Run locally
@@ -41,6 +42,14 @@ Create a seller (platform admin):
 ```bash
 docker compose exec -e ADMIN_OWNER_PASSWORD='<10+ chars>' app python -m app.admin create-tenant --name "Asha Kurtis" --vpa asha@okicici --owner-email asha@example.com
 ```
+
+A seller forgot their password: the owner resets a staff member's from the Staff screen (`PUT /api/tenant/staff/{id}/password`); for an owner, the platform admin runs the command below. Both sign the user out everywhere; nothing is emailed.
+
+```bash
+docker compose exec -e ADMIN_OWNER_PASSWORD='<new, 10+ chars>' app python -m app.admin reset-password --email asha@example.com
+```
+
+Product images uploaded with `PUT /api/products/{id}/image` (JPEG, PNG or WebP, up to 1 MB) are kept in the `media` volume and served at `/media/...`.
 
 Demo data instead (two sellers, orders in every status, chats): `docker compose exec app python scripts/seed_demo.py [--reset]`. Logins are printed at the end (password `orderpe-demo-1`, or `DEMO_PASSWORD`). For demos without a phone, set `GATEWAY_FAKE=1` in `.env` and run `docker compose up -d app`: WhatsApp is simulated, connects on the first status refresh and sends nothing. Never use it in production. For the buyer screens, set `BUYER_DEMO_OTP=000000` in `.env` the same way: the demo buyer `+919811110001` signs in with that code and nothing is sent (production refuses to start with it). Never connect a real WhatsApp number to a demo seller: the seeded buyer numbers look real, and payment reminders would go to them.
 

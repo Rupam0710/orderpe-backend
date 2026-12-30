@@ -5,10 +5,17 @@ from urllib.parse import quote
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session as DB
 
+from app.config import settings
 from app.models import Channel, Product
 
 CODE_RE = re.compile(r"^[A-Za-z0-9]{1,20}$")
 RESERVED_CODES = {"more"}  # bot keyword: a product with this code could never be ordered
+MEDIA_PATH = "/media/products/"
+
+
+def image_link(stored: str | None) -> str | None:
+    """Uploads are stored as a path, so a new APP_PUBLIC_URL doesn't break them; seller links are stored as given."""
+    return settings.public_url + stored if stored and stored.startswith(MEDIA_PATH) else stored
 
 
 def to_paise(rupees: Decimal) -> int:
@@ -27,7 +34,7 @@ def order_link(phone: str | None, code: str) -> str | None:
 
 def product_out(p: Product, phone: str | None) -> dict:
     return {"id": p.id, "code": p.code, "name": p.name, "price_paise": p.price_paise,
-            "description": p.description, "image_url": p.image_url, "options": p.options, "hidden": p.hidden, "sold_out": p.sold_out,
+            "description": p.description, "image_url": image_link(p.image_url), "options": p.options, "hidden": p.hidden, "sold_out": p.sold_out,
             "order_link": order_link(phone, p.code)}
 
 

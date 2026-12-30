@@ -72,6 +72,7 @@ class Contact(Base):
     opt_in: Mapped[str] = mapped_column(String(8), default="unknown")  # unknown | in | out
     opt_in_at: Mapped[datetime | None] = _ts()
     bot_paused_until: Mapped[datetime | None] = _ts()
+    bot_paused_reason: Mapped[str | None] = mapped_column(String(20))  # asked | not_understood | daily_cap | takeover; only meaningful while paused
     bot_state: Mapped[dict] = mapped_column(Json, default=dict)
     bot_state_updated_at: Mapped[datetime | None] = _ts()
     created_at: Mapped[datetime] = _ts(server_default=func.now())

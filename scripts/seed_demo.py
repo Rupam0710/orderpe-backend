@@ -197,7 +197,7 @@ def seed(db: DB, password: str) -> list[Seller]:
     asha.order(arjun, "D1", None, 2, "cancelled", 5 * D, address="7 Residency Road, Bengaluru 560025")
     asha.msg(arjun, 2 * D, "in", "K6")
 
-    meena = asha.contact("+919811110003", "Meena", 40 * M, bot_paused_until=now() + 24 * H - 40 * M)  # handed off to the seller
+    meena = asha.contact("+919811110003", "Meena", 40 * M, bot_paused_until=now() + 24 * H - 40 * M, bot_paused_reason="asked")  # handed off to the seller
     asha.msg(meena, 41 * M, "in", "Do you have K3 in XXL?")
     asha.msg(meena, 40 * M, "in", "help")
     asha.msg(meena, 40 * M - timedelta(seconds=5), "out", HANDOFF_REPLY)

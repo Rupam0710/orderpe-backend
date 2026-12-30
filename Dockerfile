@@ -7,6 +7,8 @@ WORKDIR /srv
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev
 COPY . .
+# Uploaded product images. Created here so a fresh named volume inherits the app user as owner.
+RUN mkdir -p /srv/media && chown app /srv/media
 ENV PATH="/srv/.venv/bin:$PATH" PYTHONDONTWRITEBYTECODE=1
 USER app
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \

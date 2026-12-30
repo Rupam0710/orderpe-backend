@@ -21,3 +21,6 @@ htmlcov/
 # Claude Code local state (shared commands/skills stay tracked)
 .claude/settings.local.json
 graphify-out/
+
+# uploaded product images when the app runs outside Docker (MEDIA_DIR default)
+media/

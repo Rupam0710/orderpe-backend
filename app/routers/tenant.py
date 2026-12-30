@@ -1,13 +1,13 @@
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session as DB
 
 from app.db import get_db
-from app.models import Tenant, User
-from app.security import owned, owner_user
-from app.tenancy import ValidationError, check_vpa, create_user
+from app.models import Session, Tenant, User
+from app.security import hash_password, owned, owner_user
+from app.tenancy import ValidationError, check_password, check_vpa, create_user
 
 router = APIRouter(prefix="/api/tenant", tags=["tenant"])
 
@@ -92,4 +92,22 @@ def remove_staff(user_id: int, user: User = Depends(owner_user), db: DB = Depend
     if staff.role == "owner":
         raise HTTPException(400, "The owner cannot be removed")
     db.delete(staff)
+    db.commit()
+
+
+class StaffPasswordIn(BaseModel):
+    password: str = Field(max_length=200)
+
+
+@router.put("/staff/{user_id}/password", status_code=204)
+def reset_staff_password(user_id: int, body: StaffPasswordIn, user: User = Depends(owner_user), db: DB = Depends(get_db)) -> None:
+    """A staff member forgot their password. Signs them out everywhere."""
+    staff = owned(db, User, user_id, user.tenant_id)
+    if staff.role == "owner":  # owners change their own via /api/auth/password, which asks for the current one
+        raise HTTPException(400, "Use Account to change your own password")
+    try:
+        staff.password_hash = hash_password(check_password(body.password))
+    except ValidationError as e:
+        raise HTTPException(422, {"field": "password", "message": str(e)})
+    db.execute(delete(Session).where(Session.user_id == staff.id))
     db.commit()

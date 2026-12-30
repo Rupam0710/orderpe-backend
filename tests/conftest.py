@@ -1,4 +1,5 @@
 import os
+import tempfile
 
 # Must be set before app modules import settings.
 # Always the test database, even if DATABASE_URL is exported: the session fixture drops its schema.
@@ -11,7 +12,8 @@ os.environ["EVOLUTION_API_KEY"] = "test-evo-key"
 os.environ["OUTBOX_POLL_SECONDS"] = "0"  # 0 = no background loop in tests
 # Forced, not defaulted: values exported in the shell (e.g. GATEWAY_FAKE=1 from .env) must not change test behaviour.
 os.environ.update(APP_ENV="dev", GATEWAY_FAKE="0", BUYER_DEMO_OTP="", APP_PUBLIC_URL="http://localhost:8000", APP_INTERNAL_URL="http://localhost:8000",
-                  EVOLUTION_URL="http://localhost:8080", MESSAGE_RETENTION_DAYS="0", EVENT_RETENTION_DAYS="30")
+                  EVOLUTION_URL="http://localhost:8080", MESSAGE_RETENTION_DAYS="0", EVENT_RETENTION_DAYS="30",
+                  MEDIA_DIR=tempfile.mkdtemp(prefix="orderpe-media-"))
 
 import pytest
 from alembic import command

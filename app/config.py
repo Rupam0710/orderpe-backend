@@ -29,6 +29,7 @@ class Settings:
             raise RuntimeError("BUYER_DEMO_OTP must be 6 digits")
         self.message_retention_days = int(_env("MESSAGE_RETENTION_DAYS", "180"))  # privacy policy: chats kept 180 days; 0 = forever
         self.event_retention_days = int(_env("EVENT_RETENTION_DAYS", "30"))  # delivered outbox rows
+        self.media_dir = _env("MEDIA_DIR", "media")  # uploaded product images, served at /media
         if self.production:
             self.check_production()
 

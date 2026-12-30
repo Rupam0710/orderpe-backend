@@ -14,6 +14,7 @@ from tests.conftest import PASSWORD, SVC
 # (method, path template) -> json body. {X} placeholders are filled with tenant B's ids.
 CASES = {
     ("DELETE", "/api/tenant/staff/{user_id}"): None,
+    ("PUT", "/api/tenant/staff/{user_id}/password"): {"password": "long-enough-password"},
     ("GET", "/api/contacts/{contact_id}/messages"): None,
     ("POST", "/api/contacts/{contact_id}/messages"): {"text": "hi"},
     ("POST", "/api/contacts/{contact_id}/takeover"): None,
@@ -23,6 +24,8 @@ CASES = {
     ("PUT", "/api/products/{product_id}"): {"code": "Z1", "name": "x", "price": "1"},
     ("DELETE", "/api/products/{product_id}"): None,
     ("PATCH", "/api/products/{product_id}/sold-out"): {"sold_out": True},
+    ("PUT", "/api/products/{product_id}/image"): None,
+    ("DELETE", "/api/products/{product_id}/image"): None,
     ("GET", "/api/orders/{order_id}"): None,
     ("POST", "/api/orders/{order_id}/status"): {"status": "paid"},
     ("GET", "/svc/tenants/{tenant_id}/contacts/{contact_id}"): None,
