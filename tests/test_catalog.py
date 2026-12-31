@@ -141,3 +141,40 @@ def test_seller_https_image_link_is_not_deleted_on_change(client, make_tenant):
     body = {"code": "K1", "name": "Kurta", "price": "10", "image_url": "https://cdn.example.com/k1.jpg"}
     pid = client.post("/api/products", json=body, headers=h).json()["id"]
     assert client.put(f"/api/products/{pid}/image", content=PNG, headers=h).status_code == 200  # nothing to unlink, no error
+
+
+def test_more_images_add_remove_limit_and_delete(client, make_tenant):
+    _, h = make_tenant()
+    pid = client.post("/api/products", json={"code": "K1", "name": "Kurta", "price": "10"}, headers=h).json()["id"]
+    raw = h | {"Content-Type": "image/png"}
+    assert client.post("/api/products", json=K12, headers=h).json()["images"] == []
+
+    main = client.put(f"/api/products/{pid}/image", content=PNG, headers=raw).json()["image_url"]
+    urls = []
+    for _ in range(5):
+        r = client.post(f"/api/products/{pid}/images", content=JPEG, headers=raw)
+        assert r.status_code == 200, r.text
+        urls = r.json()["images"]
+    assert len(urls) == 6 and urls[0] == main and all(_stored(u).exists() for u in urls)
+    assert client.post(f"/api/products/{pid}/images", content=JPEG, headers=raw).status_code == 409
+    assert client.put(f"/api/products/{pid}", json={"code": "K1", "name": "Kurta", "price": "10", "image_url": main}, headers=h).json()["images"] == urls  # PUT leaves extras alone
+
+    gone = urls[2]
+    r = client.delete(f"/api/products/{pid}/images/{gone.rsplit('/', 1)[1]}", headers=h)
+    assert r.json()["images"] == urls[:2] + urls[3:] and not _stored(gone).exists()
+    assert client.delete(f"/api/products/{pid}/images/{gone.rsplit('/', 1)[1]}", headers=h).status_code == 404
+    assert client.delete(f"/api/products/{pid}/images/{main.rsplit('/', 1)[1]}", headers=h).status_code == 404  # main photo has its own route
+    assert client.post(f"/api/products/{pid}/images", content=b"not an image", headers=raw).status_code == 415
+
+    assert client.delete(f"/api/products/{pid}", headers=h).status_code == 204
+    assert not any(_stored(u).exists() for u in urls if u != gone)
+
+
+def test_avif_upload_is_accepted_and_served(client, make_tenant):
+    _, h = make_tenant()
+    pid = client.post("/api/products", json={"code": "K1", "name": "Kurta", "price": "10"}, headers=h).json()["id"]
+    avif = b"\x00\x00\x00\x1cftypavif" + b"\0" * 64
+    url = client.put(f"/api/products/{pid}/image", content=avif, headers=h | {"Content-Type": "image/avif"}).json()["image_url"]
+    assert url.endswith(".avif") and client.get(url.removeprefix("http://localhost:8000")).content == avif
+    assert client.post(f"/api/products/{pid}/images", content=avif, headers=h).json()["images"][1].endswith(".avif")
+    assert client.put(f"/api/products/{pid}/image", content=b"\x00\x00\x00\x1cftypheic" + b"\0" * 64, headers=h).status_code == 415  # HEIC is not AVIF

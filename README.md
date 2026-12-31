@@ -1,10 +1,11 @@
 # OrderPe (backend)
 
-A multi-tenant backend that turns Instagram/WhatsApp chats into logged orders paid to the seller's own UPI ID. It is API-first; the seller UI comes later (`add-seller-dashboard`).
+A multi-tenant backend that turns Instagram/WhatsApp chats into logged orders paid to the seller's own UPI ID. It is API-first. The seller and buyer UI lives in its own repo, [orderpe-frontend](https://github.com/Rupam0710/orderpe-frontend) (a responsive web app / PWA, built from `docs/frontend-handoff.md`).
 
 - Spec and plan: `openspec/changes/add-order-bot-foundation/`
 - Buyer sign-in and orders: `openspec/specs/buyer-access/` (archived change `openspec/changes/archive/2026-12-30-add-buyer-auth/`); the frontend contract is `docs/frontend-handoff.md`
 - Product image upload, staff and admin password reset, chat-list pause reason and last message: `openspec/specs/chat-list/`, `product-images/`, `seller-passwords/` (archived change `openspec/changes/archive/2026-12-30-add-seller-tools/`)
+- Frontend: [orderpe-frontend](https://github.com/Rupam0710/orderpe-frontend) (private) keeps a copy of the handoff as `docs/backend-handoff.md`; re-copy it after API changes
 - Roadmap: `plans/whatsapp-business-app/002_product-build/roadmap.md`
 
 ## Run locally
@@ -51,7 +52,7 @@ A seller forgot their password: the owner resets a staff member's from the Staff
 docker compose exec -e ADMIN_OWNER_PASSWORD='<new, 10+ chars>' app python -m app.admin reset-password --email asha@example.com
 ```
 
-Product images uploaded with `PUT /api/products/{id}/image` (JPEG, PNG or WebP, up to 1 MB) are kept in the `media` volume and served at `/media/...`.
+Product images uploaded with `PUT /api/products/{id}/image` (JPEG, PNG, WebP or AVIF, up to 1 MB) are kept in the `media` volume and served at `/media/...`. A product can also carry up to 5 extra photos: `POST /api/products/{id}/images` adds one (same body rules) and `DELETE /api/products/{id}/images/{name}` removes one; product JSON lists them all in `images`, main photo first.
 
 Demo data instead (two sellers, orders in every status, chats): `docker compose exec app python scripts/seed_demo.py [--reset]`. Logins are printed at the end (password `orderpe-demo-1`, or `DEMO_PASSWORD`). For demos without a phone, set `GATEWAY_FAKE=1` in `.env` and run `docker compose up -d app`: WhatsApp is simulated, connects on the first status refresh and sends nothing. Never use it in production. For the buyer screens, set `BUYER_DEMO_OTP=000000` in `.env` the same way: the demo buyer `+919811110001` signs in with that code and nothing is sent (production refuses to start with it). Never connect a real WhatsApp number to a demo seller: the seeded buyer numbers look real, and payment reminders would go to them.
 
@@ -179,7 +180,7 @@ Re-sent buyer messages (`message.received`) get bot replies hours late. Re-send 
 
 ## Seller access
 
-Owners and staff log in with email and password and work through `/api/*` (in `/docs` until the seller UI exists). Every call is scoped to their own shop; settings, staff and WhatsApp connect are owner only. Full contract: `docs/frontend-handoff.md` §1–2.
+Owners and staff log in with email and password and work through `/api/*` (in `/docs`; the UI is in the `orderpe-frontend` repo). Every call is scoped to their own shop; settings, staff and WhatsApp connect are owner only. Full contract: `docs/frontend-handoff.md` §1–2.
 
 ```mermaid
 sequenceDiagram
