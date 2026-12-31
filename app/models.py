@@ -106,6 +106,7 @@ class Product(Base):
     price_paise: Mapped[int] = mapped_column(Integer)
     description: Mapped[str | None] = mapped_column(Text)
     image_url: Mapped[str | None] = mapped_column(Text)
+    more_images: Mapped[list] = mapped_column(Json, default=list)  # extra uploads (stored paths) after the main photo
     options: Mapped[list] = mapped_column(Json, default=list)
     hidden: Mapped[bool] = mapped_column(Boolean, default=False)
     sold_out: Mapped[bool] = mapped_column(Boolean, default=False)

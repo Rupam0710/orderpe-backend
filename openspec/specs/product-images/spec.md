@@ -7,14 +7,14 @@ Lets sellers upload a photo for each product, stored and served by the app, and 
 ## Requirements
 
 ### Requirement: Sellers can upload a product image
-The system SHALL accept a JPEG, PNG or WebP file of at most 1 MB as the raw request body for a product of the caller's tenant, store it under the app's media folder with a random name and an extension taken from the file's own bytes, and set the product's `image_url` to its public URL.
+The system SHALL accept a JPEG, PNG, WebP or AVIF file of at most 1 MB as the raw request body for a product of the caller's tenant, store it under the app's media folder with a random name and an extension taken from the file's own bytes, and set the product's `image_url` to its public URL.
 
 #### Scenario: PNG upload
 - **WHEN** a staff member uploads a PNG for their product
 - **THEN** the product's `image_url` is `{APP_PUBLIC_URL}/media/products/<random>.png` and that URL serves the file
 
 #### Scenario: Not an image
-- **WHEN** the body's bytes are not JPEG, PNG or WebP, whatever the Content-Type says
+- **WHEN** the body's bytes are not JPEG, PNG, WebP or AVIF, whatever the Content-Type says
 - **THEN** the response is 415 and nothing is stored
 
 #### Scenario: Too large

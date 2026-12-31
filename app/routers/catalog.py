@@ -18,7 +18,7 @@ from app.security import current_user, owned
 
 router = APIRouter(prefix="/api/products", tags=["catalog"])
 
-STORED = re.compile(re.escape(MEDIA_PATH) + r"[0-9a-f]{32}\.(jpg|png|webp)")  # what image_url holds for an upload
+STORED = re.compile(re.escape(MEDIA_PATH) + r"[0-9a-f]{32}\.(jpg|png|webp|avif)")  # what image_url holds for an upload
 
 
 def stored_path(url: str | None) -> str | None:
@@ -35,7 +35,24 @@ def sniff(data: bytes) -> str | None:
         return "png"
     if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "webp"
+    if data[4:8] == b"ftyp" and data[8:12] in (b"avif", b"avis"):
+        return "avif"
     return None
+
+
+MAX_MORE = 5  # a main photo plus five more
+
+
+def store_image(data: bytes) -> str:
+    """Write an uploaded image under the media folder and return its stored path."""
+    ext = sniff(data)
+    if ext is None:
+        raise HTTPException(415, "Send a JPEG, PNG, WebP or AVIF image")
+    folder = Path(settings.media_dir) / "products"
+    folder.mkdir(parents=True, exist_ok=True)
+    name = f"{uuid.uuid4().hex}.{ext}"
+    (folder / name).write_bytes(data)
+    return MEDIA_PATH + name
 
 
 def drop_image(stored: str | None) -> None:
@@ -136,18 +153,36 @@ def set_sold_out(product_id: int, body: SoldOutIn, user: User = Depends(current_
 
 @router.put("/{product_id}/image")
 def upload_image(product_id: int, data: bytes = Body(b"", media_type="image/jpeg"), user: User = Depends(current_user), db: DB = Depends(get_db)) -> dict:
-    """Raw JPEG, PNG or WebP bytes as the body, at most 1 MB (the app-wide body cap): downsize photos before upload."""
+    """Raw JPEG, PNG, WebP or AVIF bytes as the body, at most 1 MB (the app-wide body cap): downsize photos before upload."""
     product = owned(db, Product, product_id, user.tenant_id)
-    ext = sniff(data)
-    if ext is None:
-        raise HTTPException(415, "Send a JPEG, PNG or WebP image")
-    folder = Path(settings.media_dir) / "products"
-    folder.mkdir(parents=True, exist_ok=True)
-    name = f"{uuid.uuid4().hex}.{ext}"
-    (folder / name).write_bytes(data)
-    old, product.image_url = product.image_url, MEDIA_PATH + name
+    new = store_image(data)
+    old, product.image_url = product.image_url, new
     db.commit()
     drop_image(old)
+    return product_out(product, tenant_phone(db, user.tenant_id))
+
+
+@router.post("/{product_id}/images")
+def add_image(product_id: int, data: bytes = Body(b"", media_type="image/jpeg"), user: User = Depends(current_user), db: DB = Depends(get_db)) -> dict:
+    """Add one more photo after the main one (same body rules as PUT /image); at most 5 extras."""
+    product = owned(db, Product, product_id, user.tenant_id)
+    if len(product.more_images) >= MAX_MORE:
+        raise HTTPException(409, f"A product can have a main photo and {MAX_MORE} more")
+    product.more_images = [*product.more_images, store_image(data)]  # new list: JSON columns don't track in-place edits
+    db.commit()
+    return product_out(product, tenant_phone(db, user.tenant_id))
+
+
+@router.delete("/{product_id}/images/{name}")
+def remove_image(product_id: int, name: str, user: User = Depends(current_user), db: DB = Depends(get_db)) -> dict:
+    """Remove an extra photo by its file name (the last part of its URL). The main photo goes through DELETE /image."""
+    product = owned(db, Product, product_id, user.tenant_id)
+    path = MEDIA_PATH + name
+    if path not in product.more_images:
+        raise HTTPException(404, "No such photo")
+    product.more_images = [u for u in product.more_images if u != path]
+    db.commit()
+    drop_image(path)
     return product_out(product, tenant_phone(db, user.tenant_id))
 
 
@@ -163,7 +198,8 @@ def clear_image(product_id: int, user: User = Depends(current_user), db: DB = De
 @router.delete("/{product_id}", status_code=204)
 def delete_product(product_id: int, user: User = Depends(current_user), db: DB = Depends(get_db)) -> None:
     product = owned(db, Product, product_id, user.tenant_id)
-    old = product.image_url
+    old = [product.image_url, *product.more_images]
     db.delete(product)  # order lines keep their snapshot (product_id -> NULL)
     db.commit()
-    drop_image(old)
+    for u in old:
+        drop_image(u)

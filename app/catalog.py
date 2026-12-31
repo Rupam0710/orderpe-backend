@@ -34,7 +34,8 @@ def order_link(phone: str | None, code: str) -> str | None:
 
 def product_out(p: Product, phone: str | None) -> dict:
     return {"id": p.id, "code": p.code, "name": p.name, "price_paise": p.price_paise,
-            "description": p.description, "image_url": image_link(p.image_url), "options": p.options, "hidden": p.hidden, "sold_out": p.sold_out,
+            "description": p.description, "image_url": image_link(p.image_url),
+            "images": [image_link(u) for u in [p.image_url, *p.more_images] if u], "options": p.options, "hidden": p.hidden, "sold_out": p.sold_out,
             "order_link": order_link(phone, p.code)}
 
 

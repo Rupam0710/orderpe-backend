@@ -26,6 +26,8 @@ CASES = {
     ("PATCH", "/api/products/{product_id}/sold-out"): {"sold_out": True},
     ("PUT", "/api/products/{product_id}/image"): None,
     ("DELETE", "/api/products/{product_id}/image"): None,
+    ("POST", "/api/products/{product_id}/images"): None,
+    ("DELETE", "/api/products/{product_id}/images/{name}"): None,
     ("GET", "/api/orders/{order_id}"): None,
     ("POST", "/api/orders/{order_id}/status"): {"status": "paid"},
     ("GET", "/svc/tenants/{tenant_id}/contacts/{contact_id}"): None,
@@ -67,7 +69,7 @@ def two_tenants(client, db, make_tenant, connect):
     db.add(m)
     o = create_order(db, b, c, [Line(p, None, 1)], buyer_name="B", address="12 MG Road, Pune", location=None, payment_method="upi")
     db.commit()
-    ids = {"tenant_id": b.id, "contact_id": c.id, "product_id": p.id, "order_id": o.id, "message_id": m.id,
+    ids = {"tenant_id": b.id, "contact_id": c.id, "product_id": p.id, "order_id": o.id, "message_id": m.id, "name": "x.png",
            "user_id": db.scalar(select(User.id).where(User.email == "bstaff@example.com"))}
     return a, ha, ids
 
